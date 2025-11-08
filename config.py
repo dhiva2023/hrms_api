@@ -9,7 +9,7 @@ class Config:
     SMTP_PORT = int(os.getenv("SMTP_PORT", 465))
     SENDER_EMAIL = os.getenv("SENDER_EMAIL")
     SENDER_PASSWORD = os.getenv("SENDER_PASSWORD")
-
+    RECAPTCHA_SECRET_KEY = os.getenv("RECAPTCHA_SECRET_KEY")
     # ---- JWT ----
     JWT_SECRET_KEY = os.getenv("JWT_SECRET_KEY", "supersecretkey")
     JWT_SECRET = JWT_SECRET_KEY         

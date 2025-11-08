@@ -1,7 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
- 
-# Import routers
+from fastapi.staticfiles import StaticFiles
+
 from signup.routes import router as trial_router
 from otp.routes import router as otp_router
 from organization.routes import router as organization_router
@@ -33,7 +33,7 @@ app.add_middleware(
 )
  
  
-
+app.mount("/static", StaticFiles(directory="uploads"), name="static")
 app.include_router(trial_router, prefix="/hrmsapi/trial", tags=["Trial Signup"])
 app.include_router(otp_router, prefix="/hrmsapi/otp", tags=["OTP"])
 app.include_router(organization_router, prefix="/hrmsapi/organization", tags=["Organization"])
