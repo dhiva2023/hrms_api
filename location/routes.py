@@ -1,21 +1,22 @@
-
 import io
-from typing import Optional
-from fastapi import APIRouter, HTTPException, Form, Query, UploadFile, File
+from typing import List, Optional
+from fastapi import APIRouter, Body, HTTPException, Form, Path, UploadFile, File
 from datetime import datetime
 import json
 import logging
 from bson import ObjectId
 import pandas as pd
+import os
+import aiofiles
 
-from .models import LocationBase, LocationResponse
-
+from .models import ActivateResponse, LocationBase, LocationResponse
 from .utils import get_locations_collection
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
-
+# Configure logging to include more details
+logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 
 @router.post("/save", response_model=LocationResponse)
 async def save_location(
@@ -24,6 +25,7 @@ async def save_location(
     location_data: str = Form(...),
     image: Optional[UploadFile] = File(None),
 ):
+    """Create or update a location"""
     if not location_data.strip():
         raise HTTPException(status_code=400, detail="location_data is required")
 
@@ -37,12 +39,25 @@ async def save_location(
     collection = get_locations_collection()
     now = datetime.utcnow()
 
-
     image_url = None
     if image and image.filename:
- 
-        image_url = f"/uploads/locations/{image.filename}"
-  
+        # Define upload directory
+        upload_dir = "Uploads/locations"
+        os.makedirs(upload_dir, exist_ok=True)
+        # Generate unique filename
+        timestamp = now.strftime("%Y%m%d_%H%M%S")
+        file_extension = image.filename.rsplit(".", 1)[-1] if "." in image.filename else "jpg"
+        filename = f"{timestamp}_{domain_id}_{email}.{file_extension}"
+        file_path = os.path.join(upload_dir, filename)
+
+        # Save the file
+        async with aiofiles.open(file_path, "wb") as f:
+            content = await image.read()
+            await f.write(content)
+
+
+
+
 
     data.update({
         "domain_id": domain_id,
@@ -51,65 +66,44 @@ async def save_location(
     })
     if image_url:
         data["image"] = image_url
+    elif "image" not in data:
+        data["image"] = None
 
-    existing = await collection.find_one({"domain_id": domain_id, "email": email, "name": data["name"]})
+    # Check if updating an existing location
+    if "id" in data and data["id"]:
+        try:
+            obj_id = ObjectId(data["id"])
+        except:
+            raise HTTPException(status_code=400, detail="Invalid location ID")
 
-    if existing:
-        await collection.update_one({"_id": existing["_id"]}, {"$set": data})
-        data["id"] = str(existing["_id"])
-        data["created_at"] = existing.get("created_at", now)
+        existing = await collection.find_one({
+            "_id": obj_id,
+            "domain_id": domain_id,
+            "email": email
+        })
+        if not existing:
+            raise HTTPException(status_code=404, detail="Location not found")
+
+        # Update existing location
+        update_dict = {k: v for k, v in data.items() if k != "id"}
+        await collection.update_one({"_id": obj_id}, {"$set": update_dict})
+        updated = await collection.find_one({"_id": obj_id})
+        updated["id"] = str(updated["_id"])
+        logger.info(f"Updated location {data['id']} for domain {domain_id}")
+        return updated
     else:
+        # Create new location
         data["created_at"] = now
+        data["is_active"] = data.get("is_active", True)
         result = await collection.insert_one(data)
-        data["id"] = str(result.inserted_id)
-
-    return data
-
-
-@router.patch("/{domain_id}/{admin_email}/{loc_id}", response_model=LocationResponse)
-async def patch_location(
-    domain_id: str,
-    admin_email: str, 
-    loc_id: str,
-    payload: LocationBase  
-):
-    collection = get_locations_collection()
-    
-    try:
-        obj_id = ObjectId(loc_id)
-    except:
-        raise HTTPException(status_code=400, detail="Invalid location ID")
- 
-    existing = await collection.find_one({
-        "_id": obj_id,
-        "domain_id": domain_id,
-        "email": admin_email  
-    })
-
-    if not existing:
-        raise HTTPException(status_code=404, detail="Location not found")
- 
-
-    update_data = payload.dict(exclude_unset=True)
-    update_data["updated_at"] = datetime.utcnow()
-
-
-    if "is_active" in update_data:
-        state = "activated" if update_data["is_active"] else "deactivated"
-        logger.info(f"Location {loc_id} has been {state}.")
-
-    await collection.update_one({"_id": obj_id}, {"$set": update_data})
-
-    updated = await collection.find_one({"_id": obj_id})
-    if not updated:
-        raise HTTPException(status_code=404, detail="Location not found after update")
-        
-    updated["id"] = str(updated["_id"])
-    return updated
-
+        inserted = await collection.find_one({"_id": result.inserted_id})
+        inserted["id"] = str(inserted["_id"])
+        logger.info(f"Created new location {inserted['id']} for domain {domain_id}")
+        return inserted
 
 @router.get("/", response_model=list[LocationResponse])
 async def get_all_locations(domain_id: str, email: str):
+    """Get all locations for a domain and email"""
     collection = get_locations_collection()
     cursor = collection.find({"domain_id": domain_id, "email": email})
     data = await cursor.to_list(length=100)
@@ -119,165 +113,127 @@ async def get_all_locations(domain_id: str, email: str):
 
     return data
 
-
 @router.get("/{domain_id}/{email}/{location_id}", response_model=LocationResponse)
 async def get_location_by_id(domain_id: str, email: str, location_id: str):
+    """Get a specific location by ID"""
     collection = get_locations_collection()
-    obj_id = ObjectId(location_id)
+    try:
+        obj_id = ObjectId(location_id)
+    except:
+        raise HTTPException(status_code=400, detail="Invalid location ID")
+
     location = await collection.find_one({"_id": obj_id, "domain_id": domain_id, "email": email})
 
     if not location:
+        logger.error(f"Location not found: _id={location_id}, domain_id={domain_id}, email={email}")
         raise HTTPException(status_code=404, detail="Location not found")
 
     location["id"] = str(location["_id"])
     return location
-@router.post("/import-locations", summary="Bulk import locations")
-async def import_locations_file(
-    file: UploadFile = File(...),
-    domain_id: str = Query(...),
-    admin_email: str = Query(...),
+
+@router.patch("/{domain_id}/{email}/{location_id}/activate", response_model=ActivateResponse)
+async def activate_location(
+    domain_id: str = Path(..., description="Domain ID"),
+    email: str = Path(..., description="User email"),
+    location_id: str = Path(..., description="Location ID to activate")
+):
+    """Activate a deactivated location"""
+    collection = get_locations_collection()
+    
+    try:
+        obj_id = ObjectId(location_id)
+    except:
+        logger.error(f"Invalid location ID: {location_id}")
+        raise HTTPException(status_code=400, detail="Invalid location ID")
+
+    # Check if location exists
+    existing = await collection.find_one({
+        "_id": obj_id,
+        "domain_id": domain_id,
+        "email": email
+    })
+    
+    if not existing:
+        logger.error(f"Location not found for activation: _id={location_id}, domain_id={domain_id}, email={email}")
+        raise HTTPException(status_code=404, detail="Location not found")
+
+    # Update to activate
+    result = await collection.update_one(
+        {"_id": obj_id},
+        {"$set": {"is_active": True, "updated_at": datetime.utcnow()}}
+    )
+
+    if result.modified_count == 0:
+        # Check if it's already active
+        if existing.get("is_active") == True:
+            logger.info(f"Location already active: _id={location_id}")
+            return ActivateResponse(success=True, message="Location is already active")
+        logger.warning(f"No changes made during activation: _id={location_id}")
+        raise HTTPException(status_code=400, detail="Failed to activate location")
+
+    logger.info(f"Activated location: _id={location_id}, domain_id={domain_id}, email={email}")
+    return ActivateResponse(success=True, message="Location activated successfully")
+
+@router.delete("/{domain_id}/{admin_email}/bulk-delete", summary="Bulk deactivate locations by IDs")
+async def bulk_delete_locations(
+    domain_id: str = Path(..., description="Domain ID of the organization"),
+    admin_email: str = Path(..., description="Admin email of the domain"),
+    location_ids: List[str] = Body(..., embed=True, description="List of location IDs to deactivate"),
 ):
     """
-    Import locations from CSV or JSON file.
-    Required fields: name, city, country, contactName, mobileNumber, postalCode, timeZone, address
-    Optional fields: image, isPrimary, syncEnabled, locationType, is_active
+    Soft delete (deactivate) multiple location records by setting `is_active = False`.
     """
     try:
         collection = get_locations_collection()
-        content = await file.read()
 
+        object_ids = []
+        invalid_ids = []
 
-        try:
-            data = json.loads(content.decode("utf-8"))
-            if not isinstance(data, list):
-                raise ValueError("JSON data must be an array")
-            df = pd.DataFrame(data)
-        except Exception:
-            file.file.seek(0)
-            df = pd.read_csv(io.BytesIO(content))
+        for lid in location_ids:
+            if ObjectId.is_valid(lid):
+                object_ids.append(ObjectId(lid))
+            else:
+                invalid_ids.append(lid)
 
-        df.columns = df.columns.str.strip().str.replace('"', '').str.replace("'", "").str.lower()
-
-
-        column_mapping = {
-            "name": ["name", "location_name", "branch_name"],
-            "city": ["city", "town"],
-            "country": ["country", "nation"],
-            "contactName": ["contactname", "contact_name", "person", "manager"],
-            "mobileNumber": ["mobilenumber", "mobile_number", "phone", "contact_no", "phone_number"],
-            "postalCode": ["postalcode", "zip", "zip_code"],
-            "timeZone": ["timezone", "time_zone"],
-            "address": ["address", "full_address", "location_address"],
-            "image": ["image", "photo", "picture"],
-            "isPrimary": ["isprimary", "primary"],
-            "syncEnabled": ["syncenabled", "sync", "sync_enabled"],
-            "locationType": ["locationtype", "type", "loc_type"],
-            "is_active": ["is_active", "active", "status"],
-        }
-
-
-        actual_columns = {}
-        for std_field, possible_names in column_mapping.items():
-            for name in possible_names:
-                if name in df.columns:
-                    actual_columns[std_field] = name
-                    break
-
-
-        required_fields = [
-            "name", "city", "country", "contactName", "mobileNumber", "postalCode", "timeZone", "address"
-        ]
-        missing_fields = [f for f in required_fields if f not in actual_columns]
-        if missing_fields:
+        if invalid_ids:
+            logger.error(f"Invalid ObjectIds: {invalid_ids}")
             raise HTTPException(
                 status_code=400,
-                detail=f"Missing required fields: {missing_fields}. Found columns: {list(df.columns)}"
+                detail=f"Invalid ObjectId format for IDs: {', '.join(invalid_ids)}"
             )
 
-        now = datetime.utcnow()
-        imported_count = 0
-        updated_count = 0
-        errors = []
-
-        for index, row in df.iterrows():
-            try:
-                name = str(row[actual_columns["name"]]).strip()
-                city = str(row[actual_columns["city"]]).strip()
-                country = str(row[actual_columns["country"]]).strip()
-                contactName = str(row[actual_columns["contactName"]]).strip()
-                mobileNumber = str(row[actual_columns["mobileNumber"]]).strip()
-                postalCode = str(row[actual_columns["postalCode"]]).strip()
-                timeZone = str(row[actual_columns["timeZone"]]).strip()
-                address = str(row[actual_columns["address"]]).strip()
-
-                if not all([name, city, country, contactName, mobileNumber, postalCode, timeZone, address]):
-                    errors.append(f"Row {index+1}: Missing required fields")
-                    continue
-
-                image = str(row[actual_columns["image"]]).strip() if "image" in actual_columns else None
-                isPrimary = bool(row[actual_columns["isPrimary"]]) if "isPrimary" in actual_columns else False
-                syncEnabled = bool(row[actual_columns["syncEnabled"]]) if "syncEnabled" in actual_columns else False
-                locationType = str(row[actual_columns["locationType"]]).strip() if "locationType" in actual_columns else "office"
-
-                is_active = True
-                if "is_active" in actual_columns:
-                    val = row[actual_columns["is_active"]]
-                    if isinstance(val, bool):
-                        is_active = val
-                    elif isinstance(val, str):
-                        is_active = val.lower() in ["true", "yes", "1", "active"]
-                    elif isinstance(val, (int, float)):
-                        is_active = bool(val)
-
-                location_data = {
-                    "name": name,
-                    "city": city,
-                    "country": country,
-                    "contactName": contactName,
-                    "mobileNumber": mobileNumber,
-                    "postalCode": postalCode,
-                    "timeZone": timeZone,
-                    "address": address,
-                    "image": image,
-                    "isPrimary": isPrimary,
-                    "syncEnabled": syncEnabled,
-                    "locationType": locationType,
-                    "is_active": is_active,
-                    "domain_id": domain_id,
-                    "email": admin_email,
-                    "created_at": now,
-                    "updated_at": now,
-                }
-
-                existing = await collection.find_one({
-                    "domain_id": domain_id,
-                    "name": name
-                })
-
-                if existing:
-                    await collection.update_one({"_id": existing["_id"]}, {"$set": location_data})
-                    updated_count += 1
-                else:
-                    await collection.insert_one(location_data)
-                    imported_count += 1
-
-            except Exception as e:
-                errors.append(f"Row {index+1}: {str(e)}")
-                continue
-
-        return {
-            "message": "Import completed successfully",
-            "summary": {
-                "imported": imported_count,
-                "updated": updated_count,
-                "total_processed": imported_count + updated_count,
-                "errors": len(errors),
+        # Update locations to set is_active = False
+        result = await collection.update_many(
+            {
+                "_id": {"$in": object_ids},
+                "domain_id": domain_id,
+                "email": admin_email
             },
-            "errors": errors[:10],
+            {"$set": {"is_active": False, "updated_at": datetime.utcnow()}}
+        )
+
+        if result.modified_count == 0:
+            logger.error(f"No locations found for bulk deactivation: domain_id={domain_id}, email={admin_email}, ids={location_ids}")
+            raise HTTPException(
+                status_code=404,
+                detail="No matching locations found for the given domain and IDs"
+            )
+
+        logger.info(f"Deactivated {result.modified_count} locations for domain_id={domain_id}, email={admin_email}")
+        
+        return {
+            "success": True,
+            "message": f"Successfully deactivated {result.modified_count} locations",
+            "domain_id": domain_id,
+            "deactivated_count": result.modified_count,
+            "deactivated_ids": [str(oid) for oid in object_ids],
         }
 
-    except HTTPException:
-        raise
+    except HTTPException as he:
+        raise he
     except Exception as e:
-        logger.error(f"Import error: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"Import failed: {str(e)}")
+        logger.error(f"Error in bulk deactivating locations: {str(e)}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to deactivate locations: {str(e)}"
+        )

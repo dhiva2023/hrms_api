@@ -15,7 +15,10 @@ class Config:
     JWT_SECRET = JWT_SECRET_KEY         
     JWT_ALGORITHM = "HS256"
     JWT_ACCESS_TOKEN_EXPIRE_MINUTES = 60
-
+    FTP_HOST = os.getenv("FTP_HOST", "46.250.231.135")     # or your server IP
+    FTP_USER = os.getenv("FTP_USER", "your_ftp_username")
+    FTP_PASSWORD = os.getenv("FTP_PASSWORD", "your_ftp_password")
+    FTP_UPLOAD_DIR = "/httpdocs/demohrms.com/uploads/"
     OTP_EXPIRY_MINUTES = int(os.getenv("OTP_EXPIRY_MINUTES", "15"))
 
     @classmethod

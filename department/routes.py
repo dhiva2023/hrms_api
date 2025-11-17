@@ -1,38 +1,100 @@
-import io
+# router.py
 from fastapi import APIRouter, File, HTTPException, Form, Path, Query, UploadFile
 from datetime import datetime
 import json
 import logging
 from bson import ObjectId
 import pandas as pd
+import io
 
 from .models import DepartmentBase, DepartmentResponse
 from .utils import get_department_collection
 
-router = APIRouter(prefix="/api/departments", tags=["departments"])
+router = APIRouter( )
 logger = logging.getLogger(__name__)
 
+@router.get("/", response_model=list[DepartmentResponse])
+async def get_all_departments(
+    domain_id: str = Query(..., min_length=1),
+    admin_email: str = Query(..., min_length=1)
+):
+    logger.info(f"Fetching departments for domain_id: {domain_id}, admin_email: {admin_email}")
+    collection = get_department_collection()
+    cursor = collection.find({"domain_id": domain_id})
+    data = await cursor.to_list(length=1000)
+
+    if not data:
+        logger.info(f"No departments found for domain_id: {domain_id}")
+        return []
+
+    result = []
+    for item in data:
+        item["id"] = str(item["_id"])
+        item["admin_email"] = admin_email
+        if "dept_email" not in item or not item["dept_email"]:
+            if "email" in item and item["email"]:
+                item["dept_email"] = item["email"]
+            else:
+                item["dept_email"] = f"dept_{item['code'].lower()}@domain.com"
+        result.append(item)
+
+    logger.info(f"Found {len(result)} departments for domain_id: {domain_id}")
+    return result
+
+@router.get("/{domain_id}/{admin_email}/{dept_id}", response_model=DepartmentResponse)
+async def get_department_by_id(
+    domain_id: str = Path(..., min_length=1),
+    admin_email: str = Path(..., min_length=1),
+    dept_id: str = Path(..., min_length=1)
+):
+    logger.info(f"Fetching department {dept_id} for domain_id: {domain_id}, admin_email: {admin_email}")
+    collection = get_department_collection()
+    try:
+        obj_id = ObjectId(dept_id)
+    except Exception:
+        logger.error(f"Invalid dept_id: {dept_id}")
+        raise HTTPException(status_code=400, detail="Invalid department ID")
+
+    dept = await collection.find_one({
+        "_id": obj_id,
+        "domain_id": domain_id
+    })
+
+    if not dept:
+        logger.error(f"Department {dept_id} not found for domain_id: {domain_id}")
+        raise HTTPException(status_code=404, detail="Department not found")
+
+    dept["id"] = str(dept["_id"])
+    dept["admin_email"] = admin_email
+    if "dept_email" not in dept and "email" in dept:
+        dept["dept_email"] = dept["email"]
+
+    logger.info(f"Found department {dept_id} for domain_id: {domain_id}")
+    return dept
 
 @router.post("/save", response_model=DepartmentResponse)
 async def save_department(
-    domain_id: str = Form(...),
-    admin_email: str = Form(...),
-    department_data: str = Form(...),
+    domain_id: str = Form(..., min_length=1),
+    admin_email: str = Form(..., min_length=1),
+    department_data: str = Form(...)
 ):
+    logger.info(f"Saving department for domain_id: {domain_id}, admin_email: {admin_email}")
     if not department_data.strip():
+        logger.error("department_data is empty")
         raise HTTPException(status_code=400, detail="department_data is required")
 
     try:
         data = json.loads(department_data)
     except json.JSONDecodeError as e:
+        logger.error(f"Invalid JSON: {str(e)}")
         raise HTTPException(status_code=400, detail=f"Invalid JSON: {str(e)}")
 
     collection = get_department_collection()
     now = datetime.utcnow()
 
-    
     dept_email = data.get("deptEmail") or data.get("email") or data.get("dept_email")
     if not dept_email:
+        logger.error("Department email is missing")
         raise HTTPException(status_code=400, detail="Department email is required")
 
     payload = {
@@ -47,53 +109,62 @@ async def save_department(
         "updated_at": now,
     }
 
-    
     if not payload["name"]:
+        logger.error("Name is missing")
         raise HTTPException(status_code=400, detail="Name is required")
     if not payload["head"]:
+        logger.error("Head is missing")
         raise HTTPException(status_code=400, detail="Head is required")
     if len(payload["code"]) < 2:
+        logger.error("Code is too short")
         raise HTTPException(status_code=400, detail="Code must be at least 2 characters")
 
-    # --- UPSERT ---
     existing = await collection.find_one({
         "domain_id": domain_id,
         "name": payload["name"]
     })
 
     if existing:
+        logger.info(f"Updating existing department: {payload['name']}")
         await collection.update_one({"_id": existing["_id"]}, {"$set": payload})
         payload["id"] = str(existing["_id"])
         payload["created_at"] = existing.get("created_at", now)
     else:
+        logger.info(f"Creating new department: {payload['name']}")
         payload["created_at"] = now
         result = await collection.insert_one(payload)
         payload["id"] = str(result.inserted_id)
 
+    logger.info(f"Saved department {payload['id']} for domain_id: {domain_id}")
     return payload
-
 
 @router.patch("/{domain_id}/{admin_email}/{dept_id}", response_model=DepartmentResponse)
 async def patch_department(
-    domain_id: str = Path(...),
-    admin_email: str = Path(...),
-    dept_id: str = Path(...),
+    domain_id: str = Path(..., min_length=1),
+    admin_email: str = Path(..., min_length=1),
+    dept_id: str = Path(..., min_length=1),
     payload: DepartmentBase = ...
 ):
+    logger.info(f"Patching department {dept_id} for domain_id: {domain_id}, admin_email: {admin_email}")
     collection = get_department_collection()
-    obj_id = ObjectId(dept_id)
+    try:
+        obj_id = ObjectId(dept_id)
+    except Exception:
+        logger.error(f"Invalid dept_id: {dept_id}")
+        raise HTTPException(status_code=400, detail="Invalid department ID")
 
-    
     existing = await collection.find_one({
         "_id": obj_id,
         "domain_id": domain_id
     })
 
     if not existing:
+        logger.error(f"Department {dept_id} not found for domain_id: {domain_id}")
         raise HTTPException(status_code=404, detail="Department not found")
 
     update_data = payload.dict(exclude_unset=True)
     if not update_data:
+        logger.warning("No updates provided")
         raise HTTPException(status_code=400, detail="No updates provided")
 
     update_data["updated_at"] = datetime.utcnow()
@@ -106,72 +177,18 @@ async def patch_department(
 
     updated = await collection.find_one({"_id": obj_id})
     updated["id"] = str(updated["_id"])
-    updated["admin_email"] = admin_email  # Inject from path
+    updated["admin_email"] = admin_email
+
+    logger.info(f"Patched department {dept_id} for domain_id: {domain_id}")
     return updated
 
-
-@router.get("/", response_model=list[DepartmentResponse])
-async def get_all_departments(
-    domain_id: str,
-    admin_email: str
-):
-    collection = get_department_collection()
-    cursor = collection.find({"domain_id": domain_id})
-    data = await cursor.to_list(length=1000)
-
-    result = []
-    for item in data:
-        item["id"] = str(item["_id"])
-        item["admin_email"] = admin_email
-
-        
-        if "dept_email" not in item or not item["dept_email"]:
-            if "email" in item and item["email"]:
-                item["dept_email"] = item["email"]
-            else:
-                
-                item["dept_email"] = f"dept_{item['code'].lower()}@domain.com"
-
-        result.append(item)
-
-    return result
-
-
-
-@router.get("/{domain_id}/{admin_email}/{dept_id}", response_model=DepartmentResponse)
-async def get_department_by_id(
-    domain_id: str = Path(...),
-    admin_email: str = Path(...),
-    dept_id: str = Path(...)
-):
-    collection = get_department_collection()
-    obj_id = ObjectId(dept_id)
-
-    dept = await collection.find_one({
-        "_id": obj_id,
-        "domain_id": domain_id
-    })
-
-    if not dept:
-        raise HTTPException(status_code=404, detail="Department not found")
-
-    dept["id"] = str(dept["_id"])
-    dept["admin_email"] = admin_email
-    if "dept_email" not in dept and "email" in dept:
-        dept["dept_email"] = dept["email"]
-
-    return dept
 @router.post("/import-departments", summary="Bulk import departments")
 async def import_departments_file(
     file: UploadFile = File(...),
-    domain_id: str = Query(...),
-    admin_email: str = Query(...),
+    domain_id: str = Query(..., min_length=1),
+    admin_email: str = Query(..., min_length=1),
 ):
-    """
-    Import departments from CSV or JSON file.
-    Required fields: name, head, code
-    Optional fields: parent, is_active
-    """
+    logger.info(f"Importing departments for domain_id: {domain_id}, admin_email: {admin_email}")
     try:
         collection = get_department_collection()
         content = await file.read()
@@ -192,7 +209,8 @@ async def import_departments_file(
             "head": ["head", "hod", "manager", "lead"],
             "code": ["code", "dept_code", "shortcode"],
             "parent": ["parent", "parent_dept"],
-            "is_active": ["is_active", "active", "status"]
+            "is_active": ["is_active", "active", "status"],
+            "dept_email": ["dept_email", "email", "department_email"],  # Added dept_email mapping
         }
 
         actual_columns = {}
@@ -205,6 +223,7 @@ async def import_departments_file(
         required_fields = ["name", "head", "code"]
         missing_fields = [f for f in required_fields if f not in actual_columns]
         if missing_fields:
+            logger.error(f"Missing required fields: {missing_fields}")
             raise HTTPException(
                 status_code=400,
                 detail=f"Missing required fields: {missing_fields}. Found columns: {list(df.columns)}"
@@ -236,6 +255,13 @@ async def import_departments_file(
                     elif isinstance(val, (int, float)):
                         is_active = bool(val)
 
+                # Extract dept_email from CSV if available
+                dept_email = None
+                if "dept_email" in actual_columns:
+                    dept_email = str(row[actual_columns["dept_email"]]).strip()
+                    if not dept_email or dept_email.lower() == "nan":
+                        dept_email = None
+
                 dept_data = {
                     "name": name,
                     "head": head,
@@ -247,6 +273,10 @@ async def import_departments_file(
                     "updated_at": now,
                     "created_at": now,
                 }
+
+                # Include dept_email in dept_data if provided
+                if dept_email:
+                    dept_data["dept_email"] = dept_email
 
                 existing = await collection.find_one({
                     "domain_id": domain_id,
@@ -264,6 +294,7 @@ async def import_departments_file(
                 errors.append(f"Row {index+1}: {str(e)}")
                 continue
 
+        logger.info(f"Import completed: {imported_count} imported, {updated_count} updated, {len(errors)} errors")
         return {
             "message": "Import completed successfully",
             "summary": {

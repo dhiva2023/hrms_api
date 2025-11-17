@@ -1,4 +1,3 @@
-# src/api/locations/models.py
 from pydantic import BaseModel, Field, EmailStr
 from typing import Optional
 from datetime import datetime
@@ -28,3 +27,7 @@ class LocationResponse(LocationBase):
     email: EmailStr
     created_at: datetime
     updated_at: datetime
+
+class ActivateResponse(BaseModel):
+    success: bool
+    message: str
