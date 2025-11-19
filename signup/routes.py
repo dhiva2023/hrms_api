@@ -1,25 +1,166 @@
-from fastapi import APIRouter, HTTPException, Form
-from pydantic import EmailStr
-from typing import Optional
+import os
+import random
+import string
+import urllib.parse
 from datetime import datetime, timedelta
-from bson import ObjectId
+from typing import Optional
+import secrets
+from fastapi import APIRouter, HTTPException, Form, Query
+from fastapi.responses import HTMLResponse
+import httpx
 import re
-
+from bson import ObjectId
+from pydantic import EmailStr
+from otp.utils import generate_otp, otp_collection
 from .models import TrialSignup, TrialResponse
 from .utils import trial_collection, extract_domain, send_notification, generate_country_codes
 
 router = APIRouter()
 
-FREE_EMAIL_DOMAINS = {"gmail.com", "yahoo.com", "hotmail.com", "outlook.com"}
+FREE_EMAIL_DOMAINS = {"gmail.com", "yahoo.com", "hotmail.com", "outlook.com", "protonmail.com"}
+OTP_EXPIRY_MINUTES = 10
 COUNTRY_CODES = generate_country_codes()
+
+
+def generate_otp() -> str:
+    return "".join(random.choices(string.digits, k=4))
+
+
+async def _send_sms(phone: str, otp: str) -> bool:
+    url = (
+        f"https://mailcon.in/vb/apikey.php"
+        f"?apikey=w31prN4CCtJg7XvK"
+        f"&senderid=BMUMMY"
+        f"&templateid=1707171032032584299"
+        f"&number={phone}"
+        f"&message=Dear User, use this OTP {otp} to install the Bestmummy YenERP APP, "
+        f"do not share this code with Anyone - This OTP will be valid for the next 10 mins."
+    )
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        try:
+            resp = await client.get(url)
+            print("SMS Response:", resp.text)
+            return resp.status_code == 200 and "success" in resp.text.lower()
+        except Exception as e:
+            print("SMS Error:", e)
+            return False
+
+
+def get_frontend_base_url() -> str:
+    """Return correct frontend base URL (localhost or production)"""
+    env = os.getenv("ENVIRONMENT", "development").lower()
+    if env == "production":
+        return "https://demohrms.ngxcorp.com"
+    elif env == "staging":
+        return "https://staging-demohrms.ngxcorp.com"
+    else:
+        return "http://localhost:3000"  
+
+
+def generate_verification_token() -> str:
+    alphabet = string.ascii_letters + string.digits
+    return ''.join(secrets.choice(alphabet) for _ in range(48))
+
+
+def send_verification_email(email: str, name: str, verify_link: str):
+    subject = "Verify your email - VMASOFT HRMS Trial"
+    
+    # This makes the button show only the clean part, not the long token
+    button_url = verify_link
+    display_url = verify_link.split('/verify-email/')[0] + "/verify-email/..."  # optional fallback
+
+    html = f"""
+    <div style="font-family: Arial, sans-serif; max-width: 600px; margin: auto; padding: 30px; border: 1px solid #e0e0e0; border-radius: 12px; background: #ffffff;">
+        <h2 style="color: #1a5fb4; text-align: center;">Welcome {name}! 👋</h2>
+        <p style="font-size: 16px; color: #333; line-height: 1.6;">
+            Thank you for signing up for your <strong>15-day free VMASOFT HRMS trial</strong>.
+        </p>
+        <p style="font-size: 16px; color: #333; line-height: 1.6;">
+            One last step — please verify your email to activate your account:
+        </p>
+
+        <!-- Beautiful Button -->
+        <div style="text-align: center; margin: 40px 0;">
+            <a href="{button_url}" 
+               style="background: #1a5fb4; color: white; padding: 16px 40px; text-decoration: none; border-radius: 8px; font-size: 18px; font-weight: bold; display: inline-block;">
+                Verify Email Address
+            </a>
+        </div>
+
+        <p style="font-size: 14px; color: #666; text-align: center;">
+            Or copy and paste this link:<br>
+            <a href="{button_url}" style="color: #1a5fb4; word-break: break-all;">{button_url}</a>
+        </p>
+
+        <hr style="border: none; border-top: 1px solid #eee; margin: 30px 0;">
+
+        <p style="font-size: 13px; color: #999; text-align: center;">
+            This link expires in <strong>24 hours</strong>.<br>
+            If you didn’t sign up, please ignore this email.
+        </p>
+    </div>
+    """
+    send_notification(email, subject, html)
+
+
+# ==================== OTP Routes ====================
+@router.post("/send-otp")
+async def send_otp_endpoint(phone: str = Form(...)):
+    coll = otp_collection()
+    otp = generate_otp()
+    now = datetime.utcnow()
+    expires = now + timedelta(minutes=OTP_EXPIRY_MINUTES)
+
+    if not await _send_sms(phone, otp):
+        raise HTTPException(status_code=500, detail="Failed to send OTP")
+
+    existing = await coll.find_one({"phone": phone})
+    if existing:
+        await coll.update_one({"_id": existing["_id"]}, {"$set": {"otp": otp, "expires_at": expires, "verified": False, "updated_at": now}})
+    else:
+        await coll.insert_one({"phone": phone, "otp": otp, "expires_at": expires, "verified": False, "created_at": now, "updated_at": now})
+
+    return {"status": "OTP sent successfully", "expires_in": OTP_EXPIRY_MINUTES}
+
+
+@router.post("/resend-otp")
+async def resend_otp(phone: str = Form(...)):
+    coll = otp_collection()
+    existing = await coll.find_one({"phone": phone})
+    if not existing:
+        raise HTTPException(status_code=404, detail="No OTP found. Please request a new OTP.")
+
+    otp = generate_otp()
+    now = datetime.utcnow()
+    expires = now + timedelta(minutes=OTP_EXPIRY_MINUTES)
+
+    if not await _send_sms(phone, otp):
+        raise HTTPException(status_code=500, detail="Failed to resend OTP")
+
+    await coll.update_one({"_id": existing["_id"]}, {"$set": {"otp": otp, "expires_at": expires, "verified": False, "updated_at": now}})
+    return {"status": "OTP resent successfully", "expires_in": OTP_EXPIRY_MINUTES}
+
+
+@router.post("/verify-otp")
+async def verify_otp(phone: str = Form(...), otp: str = Form(...)):
+    coll = otp_collection()
+    record = await coll.find_one({"phone": phone})
+    if not record:
+        raise HTTPException(status_code=404, detail="OTP not found")
+    if record.get("verified"):
+        return {"status": "Already verified"}
+    if datetime.utcnow() > record["expires_at"]:
+        raise HTTPException(status_code=400, detail="OTP expired")
+    if record["otp"] != otp:
+        raise HTTPException(status_code=400, detail="Invalid OTP")
+
+    await coll.update_one({"_id": record["_id"]}, {"$set": {"verified": True, "verified_at": datetime.utcnow()}})
+    return {"status": "OTP verified successfully"}
 
 
 @router.get("/countries")
 async def get_all_countries():
-    """Return all countries with their phone codes"""
     return COUNTRY_CODES
-
-
 @router.post("/signup", response_model=TrialResponse)
 async def create_trial_signup(
     firstName: str = Form(...),
@@ -31,93 +172,72 @@ async def create_trial_signup(
     industryType: Optional[str] = Form(None),
     designation: Optional[str] = Form(None),
     agreeTerms: bool = Form(...),
+    
 ):
-    """Create a new trial signup with phone number + country code."""
-    # Validate designation format
     if designation and not re.match(r"^[a-zA-Z0-9\s&()-]{1,100}$", designation):
-        raise HTTPException(status_code=400, detail="Designation must be 1-100 characters and contain only letters, numbers, spaces, and &()-")
+        raise HTTPException(status_code=400, detail="Invalid designation format")
 
     base_domain = extract_domain(email)
     if not base_domain:
         raise HTTPException(status_code=400, detail="Invalid email format")
-
-    if base_domain.lower() in {domain.lower() for domain in FREE_EMAIL_DOMAINS}:
-        raise HTTPException(
-            status_code=400,
-            detail="Free email domains are not allowed. Please use a corporate email.",
-        )
+    if base_domain.lower() in {d.lower() for d in FREE_EMAIL_DOMAINS}:
+        raise HTTPException(status_code=400, detail="Free email domains are not allowed. Please use a corporate email.")
 
     coll = trial_collection()
-
-    # Check if the domain already exists (only one signup per domain)
-    existing_domain = await coll.find_one({"domain": base_domain})
-    if existing_domain:
-        raise HTTPException(status_code=400, detail=f"Domain '{base_domain}' is already registered for a trial.")
+    if await coll.find_one({"domain": base_domain}):
+        raise HTTPException(status_code=400, detail=f"Domain '{base_domain}' is already registered for a trial. please signin to verift OTP")
 
     domain_id = str(ObjectId())
     trial_start = datetime.utcnow()
     trial_end = trial_start + timedelta(days=15)
+    verification_token = generate_verification_token()
+    token_expires = datetime.utcnow() + timedelta(hours=24)
 
     signup = TrialSignup(
-        firstName=firstName,
-        lastName=lastName,
-        companyName=companyName,
-        email=email,
-        mobile=mobile,
-        countryCode=countryCode,
-        agreeTerms=agreeTerms,
-        industryType=industryType,
-        designation=designation,
-        domain=base_domain,
-        domain_id=domain_id,
+        firstName=firstName, lastName=lastName, companyName=companyName, email=email,
+        mobile=mobile, countryCode=countryCode, agreeTerms=agreeTerms,
+        industryType=industryType, designation=designation,
+        domain=base_domain, domain_id=domain_id
     )
-
-    signup_data = signup.dict()
-    signup_data.update({
+    data = signup.dict()
+    data.update({
         "trial_start": trial_start,
-        "trial_end": trial_end
+        "trial_end": trial_end,
+        "created_at": datetime.utcnow(),
+        "email_verified": False,
+        "verification_token": verification_token,
+        "verification_token_expires": token_expires,
     })
+    result = await coll.insert_one(data)
 
-    result = await coll.insert_one(signup_data)
+    frontend_base = get_frontend_base_url()
+    safe_email = urllib.parse.quote(email)
+    verify_link = f"{frontend_base}/OrganizationSetup?email={safe_email}"
 
-    send_notification(email, "Welcome to your 15-day trial!", "Your trial has started successfully!")
+    send_verification_email(email, firstName, verify_link)
 
     return TrialResponse(
         id=str(result.inserted_id),
         trial_start=trial_start,
         trial_end=trial_end,
         domain_id=domain_id,
-        message=f"Welcome {firstName}, your trial for domain '{base_domain}' (ID: {domain_id}) is active!"
+        message=f"Welcome {firstName}! Please check your email to verify your account.",
     )
 
 
 @router.get("/get")
-async def get_trial(email: Optional[str] = None, domain_id: Optional[str] = None):
-    """Get trial info by email or domain ID."""
+async def get_trial(email: Optional[str] = Query(None), domain_id: Optional[str] = Query(None)):
     if not email and not domain_id:
-        raise HTTPException(status_code=400, detail="Please provide email or domain_id")
-
-    query = {}
-    if email:
-        query["email"] = email
-    if domain_id:
-        query["domain_id"] = domain_id
-
-    coll = trial_collection()
-    trial = await coll.find_one(query)
+        raise HTTPException(status_code=400, detail="Provide either email or domain_id")
+    query = {"email": email} if email else {"domain_id": domain_id}
+    trial = await trial_collection().find_one(query)
     if not trial:
         raise HTTPException(status_code=404, detail="Trial not found")
-
     return {
-        "id": str(trial["_id"]),
-        "email": trial["email"],
-        "companyName": trial.get("companyName"),
-        "trial_start": trial.get("trial_start"),
-        "trial_end": trial.get("trial_end"),
-        "domain": trial.get("domain"),
-        "domain_id": trial.get("domain_id"),
-        "countryCode": trial.get("countryCode"),
-        "mobile": trial.get("mobile"),
+        "id": str(trial["_id"]), "email": trial["email"], "companyName": trial.get("companyName"),
+        "trial_start": trial.get("trial_start"), "trial_end": trial.get("trial_end"),
+        "domain": trial.get("domain"), "domain_id": trial.get("domain_id"),
+        "countryCode": trial.get("countryCode"), "mobile": trial.get("mobile"),
     }
 @router.get("/all-defaults", response_model=dict)
 async def get_all_defaults():
@@ -283,3 +403,56 @@ async def get_all_defaults():
         "designations": sorted(designations),
         "industries": sorted(industries)
     }
+@router.get("/verify-email")
+async def verify_email(token: str = Query(...)):
+    coll = trial_collection()
+
+    # Find user with valid (non-expired) token
+    user = await coll.find_one({
+        "verification_token": token,
+        "verification_token_expires": {"$gt": datetime.utcnow()},
+        "email_verified": False  
+    })
+
+    if not user:
+        already_verified_user = await coll.find_one({
+            "verification_token": token,
+            "email_verified": True
+        })
+        if already_verified_user:
+            return HTMLResponse("""
+                <h2>Email Already Verified! ✅</h2>
+                <p>You can now close this tab and continue to your dashboard.</p>
+                <script>setTimeout(() => window.close(), 5000);</script>
+            """, status_code=200)
+        return HTMLResponse("""
+            <h2>Invalid or Expired Link</h2>
+            <p>This verification link is either used, expired, or invalid.</p>
+            <p>Please request a new one from the signup page.</p>
+        """, status_code=400)
+    await coll.update_one(
+        {"_id": user["_id"]},
+        {
+            "$set": {
+                "email_verified": True,
+                "verified_at": datetime.utcnow()
+            },
+            "$unset": {
+                "verification_token": "",
+                "verification_token_expires": ""
+            }
+        }
+    )
+    frontend_url = get_frontend_base_url()
+    redirect_url = f"{frontend_url}/email-verified?status=success"
+
+    return HTMLResponse(f"""
+        <h2>Email Verified Successfully! 🎉</h2>
+        <p>Welcome aboard! Your 15-day trial is now active.</p>
+        <p>Redirecting you shortly...</p>
+        <script>
+            setTimeout(() => {{
+                window.location.href = "{redirect_url}";
+            }}, 3000);
+        </script>
+    """)

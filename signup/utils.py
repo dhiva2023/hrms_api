@@ -9,9 +9,9 @@ from fastapi import HTTPException
 from datetime import datetime, timedelta
 import jwt
 from config import Config
-
-# -------------------- DATABASE CONFIG --------------------
-
+import smtplib
+from email.mime.text import MIMEText
+from email.mime.multipart import MIMEMultipart
 MONGO_URI =  os.getenv(
     "MONGO_URI",
     "mongodb://admin:YenE580nOOUE6cDhQERP@194.233.78.90:27017/admin"
@@ -41,21 +41,33 @@ def trial_collection() -> AsyncIOMotorCollection:
     return get_db()["trial_signups"]
 
 
-# -------------------- NOTIFICATION HELPERS --------------------
+def send_notification(email: str, subject: str, html: str):
+    sender_email = os.getenv("SENDER_EMAIL")
+    sender_password = os.getenv("SENDER_PASSWORD")
+    smtp_server = os.getenv("SMTP_SERVER")
+    smtp_port = int(os.getenv("SMTP_PORT"))
 
-def send_notification(email: str, subject: str, message: str):
-    """Simple notification print utility."""
-    print(f"📧 Notification sent to {email}: {subject} - {message}")
+    msg = MIMEMultipart()
+    msg["From"] = sender_email
+    msg["To"] = email
+    msg["Subject"] = subject
 
+    msg.attach(MIMEText(html, "html"))
+
+    try:
+        server = smtplib.SMTP_SSL(smtp_server, smtp_port)
+        server.login(sender_email, sender_password)
+        server.sendmail(sender_email, email, msg.as_string())
+        server.quit()
+        print("✅ Verification email sent!")
+    except Exception as e:
+        print("❌ Email sending failed:", str(e))
 
 def extract_domain(email: str) -> Optional[str]:
     """Extract domain from email address."""
     if "@" not in email:
         return None
     return email.split("@")[1].lower()
-
-
-# -------------------- COUNTRY CODES --------------------
 
 def generate_country_codes():
     """Generate all countries with their phone dialing codes."""
