@@ -14,68 +14,13 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 DEPARTMENT_DESIGNATION_MAP = {
-    "Human Resources (HR)": [
-        "HR Manager", "HR Executive", "Recruitment Specialist", "Payroll Officer", "Training & Development Coordinator"
-    ],
-    "Information Technology (IT)": [
-        "Chief Technology Officer (CTO)", "Software Engineer", "Frontend Developer", "Backend Developer",
-        "Full Stack Developer", "QA Tester", "System Administrator", "IT Support Engineer", "DevOps Engineer"
-    ],
-    "Finance & Accounts": [
-        "Chief Financial Officer (CFO)", "Accounts Manager", "Accountant", "Payroll Executive", "Auditor", "Financial Analyst"
-    ],
-    "Sales & Marketing": [
-        "Sales Manager", "Business Development Executive", "Marketing Manager",
-        "Digital Marketing Executive", "SEO Analyst", "Sales Coordinator"
-    ],
-    "Operations": [
-        "Operations Manager", "Process Executive", "Logistics Coordinator", "Procurement Officer", "Supply Chain Executive"
-    ],
-    "Administration": [
-        "Admin Manager", "Office Administrator", "Receptionist", "Facilities Coordinator"
-    ],
-    "Research & Development (R&D)": [
-        "R&D Manager", "Product Developer", "Research Analyst", "Innovation Engineer"
-    ],
-    "Safety & Compliance": [
-        "Compliance Officer", "Safety Manager", "Quality Assurance Engineer", "Health & Safety Coordinator"
-    ],
-    "Design / Creative": [
-        "Creative Director", "Graphic Designer", "UI/UX Designer", "Product Designer", "Content Creator"
-    ],
-    "Training & Development": [
-        "Training Manager", "Learning & Development Specialist", "Corporate Trainer", "Instructional Designer"
-    ],
-    "Customer Service / Support": [
-        "Customer Support Executive", "Client Relationship Manager", "Helpdesk Associate", "Customer Success Manager"
-    ],
-    "Production / Manufacturing": [
-        "Production Manager", "Machine Operator", "Quality Controller", "Maintenance Engineer", "Shift Supervisor"
-    ],
-    "Procurement / Purchase": [
-        "Purchase Manager", "Procurement Officer", "Vendor Coordinator", "Material Planner"
-    ],
-    "Legal": [
-        "Legal Advisor", "Compliance Manager", "Contract Specialist", "Paralegal"
-    ],
-    "Strategy & Planning": [
-        "Strategic Manager", "Business Analyst", "Planning Coordinator"
-    ],
-    "Public Relations (PR)": [
-        "PR Manager", "Communications Specialist", "Media Coordinator"
-    ],
-    "Warehouse / Inventory": [
-        "Warehouse Manager", "Storekeeper", "Inventory Executive", "Dispatch Coordinator"
-    ],
-    "Quality Control / Assurance": [
-        "QA Manager", "QC Engineer", "Quality Inspector"
-    ],
-    "Maintenance / Engineering": [
-        "Maintenance Engineer", "Electrical Technician", "Mechanical Supervisor"
-    ],
-    "Corporate / Executive": [
-        "CEO", "COO", "Managing Director", "Executive Assistant"
-    ],
+     "CEO",
+        "COO",
+        "CFO",
+        "CTO",
+        "HR",
+        "Admin",
+        "Manager",
 }
 
 

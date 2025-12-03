@@ -18,16 +18,32 @@ router = APIRouter()
 
 @router.get("/{domain_id}/company_name")
 async def get_company_name(domain_id: str = Path(...)):
-    trial_coll = trial_collection()
-    trial_data = await trial_coll.find_one({"domain_id": domain_id})
-    if not trial_data:
-        raise HTTPException(status_code=404, detail="Trial signup not found for this domain")
-    company_name = trial_data.get("companyName")
-    if not company_name:
-        raise HTTPException(status_code=400, detail="Company name not found in trial signup")
-    return {"companyName": company_name}
+    """
+    Get company name from trial signup data for email configuration
+    """
+    try:
+        trial_coll = trial_collection()
+        trial_data = await trial_coll.find_one({"domain_id": domain_id})
+        
+        if not trial_data:
+            raise HTTPException(status_code=404, detail="Trial signup not found for this domain")
+        
+        company_name = trial_data.get("companyName")
+        if not company_name:
+            raise HTTPException(status_code=400, detail="Company name not found in trial signup")
+        
+        return {"companyName": company_name}
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error fetching company name: {str(e)}")
+        raise HTTPException(status_code=500, detail="Internal server error")
 
-@router.post("/{domain_id}/{admin_email}", response_model=schemas.EmailConfigResponse, status_code=status.HTTP_201_CREATED)
+
+@router.post("/{domain_id}/{admin_email}", 
+             response_model=schemas.EmailConfigResponse, 
+             status_code=status.HTTP_201_CREATED)
 async def create_email_config(
     payload: schemas.EmailConfigCreate,
     domain_id: str = Path(...),
@@ -36,26 +52,21 @@ async def create_email_config(
     coll = email_utils.get_email_config_collection()
     now = datetime.now(timezone.utc)
 
-    trial_coll = trial_collection()
-    trial_data = await trial_coll.find_one({"domain_id": domain_id})
-    if not trial_data:
-        raise HTTPException(status_code=404, detail="Trial signup not found for this domain")
-    display_name = trial_data.get("companyName")
-    if not display_name:
-        raise HTTPException(status_code=400, detail="Company name not found in trial signup")
-
+    # Check for duplicate display_name
     existing = await coll.find_one({
         "domain_id": domain_id,
-        "display_name": display_name,
+        "display_name": payload.display_name,
     })
     if existing:
-        raise HTTPException(status_code=400, detail="Config with this display_name already exists")
+        raise HTTPException(
+            status_code=400,
+            detail="Config with this display_name already exists"
+        )
 
     enc_pwd = crypto.encrypt_password(payload.smtp_password)
 
     doc = {
-        **payload.dict(exclude={"smtp_password", "display_name"}),
-        "display_name": display_name,
+        **payload.dict(exclude={"smtp_password"}),
         "smtp_password_enc": enc_pwd,
         "domain_id": domain_id,
         "admin_email": admin_email,
@@ -70,6 +81,46 @@ async def create_email_config(
     created["id"] = str(created["_id"])
     del created["_id"]
     return created
+
+
+@router.get("/", response_model=List[schemas.EmailConfigResponse])
+async def list_email_configs(domain_id: str, admin_email: str):
+    coll = email_utils.get_email_config_collection()
+    cursor = coll.find({"domain_id": domain_id, "admin_email": admin_email})
+    docs = await cursor.to_list(length=200)
+
+    for d in docs:
+        d["id"] = str(d["_id"])
+        del d["_id"]
+        # hide encrypted password
+        d.pop("smtp_password_enc", None)
+
+    return docs
+
+
+@router.get("/{domain_id}/{admin_email}/{cfg_id}", response_model=schemas.EmailConfigResponse)
+async def get_email_config(
+    cfg_id: str = Path(...),
+    domain_id: str = Path(...),
+    admin_email: str = Path(...),
+):
+    if not ObjectId.is_valid(cfg_id):
+        raise HTTPException(status_code=400, detail="Invalid config ID")
+
+    coll = email_utils.get_email_config_collection()
+    doc = await coll.find_one({
+        "_id": ObjectId(cfg_id),
+        "domain_id": domain_id,
+        "admin_email": admin_email,
+    })
+    if not doc:
+        raise HTTPException(status_code=404, detail="")
+
+    doc["id"] = str(doc["_id"])
+    del doc["_id"]
+    doc.pop("smtp_password_enc", None)
+    return doc
+
 
 @router.patch("/{domain_id}/{admin_email}/{cfg_id}", response_model=schemas.EmailConfigResponse)
 async def patch_email_config(
@@ -114,87 +165,6 @@ async def patch_email_config(
     del updated["_id"]
     updated.pop("smtp_password_enc", None)
     return updated
-@router.post("/{domain_id}/{admin_email}", 
-             response_model=schemas.EmailConfigResponse, 
-             status_code=status.HTTP_201_CREATED)
-async def create_email_config(
-    payload: schemas.EmailConfigCreate,
-    domain_id: str = Path(...),
-    admin_email: str = Path(...),
-    
-):
-    coll = email_utils.get_email_config_collection()
-    now = datetime.now(timezone.utc)
-
-    # Check for duplicate display_name
-    existing = await coll.find_one({
-        "domain_id": domain_id,
-        "display_name": payload.display_name,
-    })
-    if existing:
-        raise HTTPException(
-            status_code=400,
-            detail="Config with this display_name already exists"
-        )
-
-    enc_pwd = crypto.encrypt_password(payload.smtp_password)
-
-    doc = {
-        **payload.dict(exclude={"smtp_password"}),
-        "smtp_password_enc": enc_pwd,
-        "domain_id": domain_id,
-        "admin_email": admin_email,
-        "verification_status": False,
-        "created_at": now,
-        "updated_at": now,
-    }
-
-    result = await coll.insert_one(doc)
-    created = await coll.find_one({"_id": result.inserted_id})
-
-    created["id"] = str(created["_id"])
-    del created["_id"]
-    return created
-
-@router.get("/", response_model=List[schemas.EmailConfigResponse])
-async def list_email_configs(domain_id: str, admin_email: str):
-    coll = email_utils.get_email_config_collection()
-    cursor = coll.find({"domain_id": domain_id, "admin_email": admin_email})
-    docs = await cursor.to_list(length=200)
-
-    for d in docs:
-        d["id"] = str(d["_id"])
-        del d["_id"]
-        # hide encrypted password
-        d.pop("smtp_password_enc", None)
-
-    return docs
-
-
-
-@router.get("/{domain_id}/{admin_email}/{cfg_id}", response_model=schemas.EmailConfigResponse)
-async def get_email_config(
-    cfg_id: str = Path(...),
-    domain_id: str = Path(...),
-    admin_email: str = Path(...),
-):
-    if not ObjectId.is_valid(cfg_id):
-        raise HTTPException(status_code=400, detail="Invalid config ID")
-
-    coll = email_utils.get_email_config_collection()
-    doc = await coll.find_one({
-        "_id": ObjectId(cfg_id),
-        "domain_id": domain_id,
-        "admin_email": admin_email,
-    })
-    if not doc:
-        raise HTTPException(status_code=404, detail="")
-
-    doc["id"] = str(doc["_id"])
-    del doc["_id"]
-    doc.pop("smtp_password_enc", None)
-    return doc
-
 
 
 @router.post("/{domain_id}/{admin_email}/{cfg_id}/verify")

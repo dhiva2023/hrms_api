@@ -22,10 +22,11 @@ app = FastAPI(
 )
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"], 
+    allow_origins=["*"],
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["*"],  # Allow all methods (GET, POST, PUT, DELETE, etc.)
+    allow_headers=["*"],  # Allow all headers
+    expose_headers=["*"],  # Expose all headers to frontend
 )
 app.mount("/static", StaticFiles(directory="uploads"), name="static")
 app.include_router(trial_router, prefix="/hrmsapi/trial", tags=["Trial Signup"])

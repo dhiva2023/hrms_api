@@ -1,4 +1,3 @@
-# organization/models.py
 from pydantic import BaseModel, EmailStr
 from typing import Optional
 from datetime import datetime
@@ -34,4 +33,4 @@ class OrganizationBase(BaseModel):
 class OrganizationResponse(OrganizationBase):
     id: str
     domain_id: str
-    email: str  
+    email: str
