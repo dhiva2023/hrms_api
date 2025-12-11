@@ -1,6 +1,28 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+
+from dotenv import load_dotenv
+import os
+
+# Load environment variables from .env file
+load_dotenv()
+
+print("="*60)
+print("🔍 ENVIRONMENT VARIABLES CHECK")
+print(f"S3_ACCESS_KEY: {'✓ LOADED' if os.getenv('S3_ACCESS_KEY') else '✗ NOT FOUND'}")
+print(f"S3_SECRET_KEY: {'✓ LOADED' if os.getenv('S3_SECRET_KEY') else '✗ NOT FOUND'}")
+print(f"S3_TENANT_ID: {'✓ LOADED' if os.getenv('S3_TENANT_ID') else '✗ NOT FOUND'}")
+print(f"S3_BUCKET_NAME: {os.getenv('S3_BUCKET_NAME', 'NOT FOUND')}")
+print(f"S3_ENDPOINT_URL: {os.getenv('S3_ENDPOINT_URL', 'NOT FOUND')}")
+# Show first few chars of keys for debugging
+if os.getenv('S3_ACCESS_KEY'):
+    print(f"S3_ACCESS_KEY (first 10): {os.getenv('S3_ACCESS_KEY')[:10]}...")
+if os.getenv('S3_TENANT_ID'):
+    print(f"S3_TENANT_ID (first 10): {os.getenv('S3_TENANT_ID')[:10]}...")
+print("="*60)
+
+
 from signup.routes import router as trial_router
 from otp.routes import router as otp_router
 from organization.routes import router as organization_router
@@ -11,6 +33,7 @@ from department.routes import router as department_router
 from designation.routes import router as designation_router
 from email_config.routes import router as email_config_router 
 from contact.routes import router as contact_router
+
 
 app = FastAPI(
     title="HRMS Trial Signup API",

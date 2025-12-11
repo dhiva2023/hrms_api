@@ -28,7 +28,7 @@ JWT_ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
 JWT_ACCESS_EXPIRE_MIN_MINUTES = int(os.getenv("JWT_ACCESS_EXPIRE_MIN_MINUTES", "60"))
 
 FRONTEND_BASE = os.getenv("FRONTEND_BASE_URL", "http://localhost:3000")
-BACKEND_BASE = os.getenv("BACKEND_BASE_URL", "http://localhost:8000")
+BACKEND_BASE = os.getenv("BACKEND_BASE_URL", "http://192.168.1.113:7001")
 
 # ---------- Mongo helpers ----------
 _client: Optional[AsyncIOMotorClient] = None
@@ -130,7 +130,7 @@ def send_verification_email(email: str, name: str, code: str):
     
     # Create auto-verify link to backend endpoint
     safe_email = urllib.parse.quote(email)
-    auto_verify_link = f"{backend_url}/hrmsapi/trial/auto-verify-email?email={safe_email}&token={code}"
+    auto_verify_link = f"{backend_url}/hrmsapi/trial/auto-verify-email?email={safe_email}&code={code}"
     
     # Create verification page link for manual entry
     verify_page_link = f"{frontend_url}/verify-code?email={safe_email}&code={code}"

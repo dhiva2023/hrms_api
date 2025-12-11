@@ -16,6 +16,8 @@ from pydantic import EmailStr
 from otp.utils import generate_otp, otp_collection
 from .models import SignupModel, TrialSignup, TrialResponse, VerificationResponse
 from signup.utils import (
+    BACKEND_BASE,
+    FRONTEND_BASE,
     send_notification,
     trial_collection,
     extract_domain, 
@@ -37,6 +39,7 @@ FREE_EMAIL_DOMAINS = {"gmail.com", "yahoo.com", "hotmail.com", "outlook.com", "p
 OTP_EXPIRY_MINUTES = 10
 VERIFICATION_TOKEN_EXPIRY_MINUTES = 120  # 2 hours
 
+# OTP Functions
 def generate_otp() -> str:
     return "".join(random.choices(string.digits, k=4))
 async def _send_sms(phone: str, otp: str) -> bool:
@@ -64,21 +67,26 @@ def send_verification_email(email: str, name: str, code: str):
     subject = "Your VMASOFT HRMS Verification Code"
     frontend_url = get_frontend_base_url()
     
-    # Create link to verification page WITH code parameter for auto-fill
-    safe_email = urllib.parse.quote(email)
-    # Ensure the code is properly included in the URL
-    verification_link = f"{frontend_url}/verify-code?email={safe_email}&code={code}"
+    # ⭐ CRITICAL FIX: Use frontend URL with code parameter
+    safe_email = urllib.parse.quote_plus(email)
+    safe_code = urllib.parse.quote_plus(code)
     
-    print(f"📧 Creating verification link for {email}: {verification_link}")
+    # ⭐ CHANGE: Auto-verify link goes to FRONTEND, not backend
+    # Frontend will auto-fill code and trigger verification
+    auto_verify_link = f"{frontend_url}/verify-code?email={safe_email}&code={safe_code}&auto=true"
+    
+    # Manual verification page link (frontend)
+    manual_link = f"{frontend_url}/verify-code?email={safe_email}&code={safe_code}"
+    
+    print(f"📧 Email links for {email}:")
+    print(f"   Auto-verify: {auto_verify_link}")
+    print(f"   Manual: {manual_link}")
     
     html = f"""
     <div style="font-family: Arial, sans-serif; max-width: 600px; margin: auto; padding: 30px; border: 1px solid #e0e0e0; border-radius: 12px; background: #ffffff;">
         <h2 style="color: #1a5fb4; text-align: center;">Welcome {name}! 👋</h2>
         <p style="font-size: 16px; color: #333; line-height: 1.6;">
             Thank you for signing up for your <strong>15-day free VMASOFT HRMS trial</strong>.
-        </p>
-        <p style="font-size: 16px; color: #333; line-height: 1.6;">
-            Your verification code is:
         </p>
 
         <div style="text-align: center; margin: 40px 0;">
@@ -87,40 +95,63 @@ def send_verification_email(email: str, name: str, code: str):
             </div>
         </div>
 
-        <p style="text-align: center; margin: 30px 0;">
-            <a href="{verification_link}" 
-               style="background: #1a5fb4; color: white; padding: 16px 40px; text-decoration: none; border-radius: 8px; font-size: 18px; font-weight: bold;">
-                Click to Auto-Verify
-            </a>
-        </p>
-
-        <p style="font-size: 14px; color: #666; text-align: center;">
-            Or visit:<br>
-            <code style="background: #f5f5f5; padding: 4px; border-radius: 4px; word-break: break-all; font-family: monospace; font-size: 12px;">
-                {frontend_url}/verify-code?email={safe_email}
-            </code>
-        </p>
-
-        <div style="margin-top: 30px; padding: 15px; background: #fff3cd; border-radius: 8px;">
-            <p style="margin: 0; color: #856404;">
-                <strong>Auto-Verify Feature:</strong> Clicking the button will automatically fill and verify your code.
-                This link is personalized for you and expires in 2 hours.
+                <!-- VERIFICATION BUTTON -->
+    <p style="text-align: center; margin: 30px 0;">        
+        <a href="{auto_verify_link}" 
+           target="_blank"
+           rel="noopener noreferrer"
+           style="
+             display: inline-block;
+             background: #1976d2;
+             color: white !important;
+             font-size: 18px;
+             font-weight: bold;
+             padding: 16px 40px;
+             border-radius: 8px;
+             text-decoration: none;
+             box-shadow: 0 4px 15px rgba(25, 118, 210, 0.4);
+             margin: 30px 0;
+           ">
+          Verify & Continue
+        </a>
+   </p>
+        <div style="margin-top: 30px; padding: 15px; background: #d4edda; border-radius: 8px; text-align: center;">
+            <p style="margin: 0; color: #155724;">
+                <strong>⚠️ One-Click Verification:</strong><br>
+                Click the button above to verify your email automatically.<br>
+                This link can only be used once and expires in 2 hours.
             </p>
         </div>
 
         <div style="margin-top: 20px; padding: 15px; background: #f0f7ff; border-radius: 8px;">
             <p style="margin: 0; color: #1a5fb4; font-size: 14px;">
-                <strong>Manual Entry:</strong> If the auto-verify doesn't work, you can manually enter the code: 
-                <span style="font-family: monospace; font-weight: bold; font-size: 16px;">{code}</span>
+                <strong>Alternative Method:</strong><br>
+                If the button doesn't work, click here for manual code entry: 
+                <a href="{manual_link}" style="color: #1a5fb4; text-decoration: underline;">{manual_link}</a>
             </p>
         </div>
 
-        <p style="font-size: 12px; color: #999; text-align: center; margin-top: 30px;">
-            If you didn't request this signup, please ignore this email.
+        <p style="font-size: 12px; color: #999; text-align: center; margin-top: 40px;">
+            If you didn't request this signup, please ignore this email.<br>
+            This verification code will expire in 2 hours.
         </p>
     </div>
     """
     send_notification(email, subject, html)
+
+
+# ⭐ CRITICAL: Ensure these functions return the correct URLs
+def get_frontend_base_url() -> str:
+    """Get frontend URL - checks environment"""
+    base = FRONTEND_BASE.rstrip("/")
+    print(f"🌐 Frontend URL: {base}")
+    return base
+
+def get_backend_base_url() -> str:
+    """Get backend URL - checks environment"""
+    base = BACKEND_BASE.rstrip("/")
+    print(f"🔧 Backend URL: {base}")
+    return base
 
 @router.post("/signup", response_model=TrialResponse)
 async def create_trial_signup(
@@ -151,18 +182,31 @@ async def create_trial_signup(
         coll = trial_collection()
         
         # Check if email already exists (any status)
+                # CHECK 1: Same email already used?
         existing_user = await coll.find_one({"email": email})
         if existing_user:
             if existing_user.get("email_verified", False):
-                raise HTTPException(status_code=400, detail="Email already registered. Please sign in.")
+                raise HTTPException(
+                    status_code=400,
+                    detail="This email is already registered and verified. Please sign in."
+                )
             else:
-                # Resend verification for pending user
-                raise HTTPException(status_code=400, detail="Email verification pending. Please check your email or request a new verification link.")
-
+                raise HTTPException(
+                    status_code=400,
+                    detail="A verification email was already sent to this address. Please check your inbox/spam."
+                )
         # Check if domain already exists and is verified
-        if await coll.find_one({"domain": base_domain, "email_verified": True}):
-            raise HTTPException(status_code=400, detail=f"Domain '{base_domain}' is already registered for a trial.")
+                # === MAIN FIX: BLOCK SAME DOMAIN EVEN IF NOT VERIFIED ===
+        existing_by_domain = await coll.find_one({"domain": base_domain})
+        if existing_by_domain:
+            existing_email = existing_by_domain.get("email", "unknown")
+            raise HTTPException(
+                status_code=400,
+                detail= f"A trial has already been requested for your domain '{base_domain}' "
+                       f"using '{existing_email}'. "
+                       "Please check that email for the verification link."
 
+            )
         domain_id = str(ObjectId())
         trial_start = datetime.utcnow()
         trial_end = trial_start + timedelta(days=15)
@@ -232,6 +276,7 @@ async def verify_email_get(
     """
     Redirect to verification code page with code parameter for auto-fill
     This endpoint handles clicks from email verification links
+    Prevents access if already verified
     """
     try:
         print(f"🔍 Email verification link clicked for: {email}")
@@ -241,16 +286,43 @@ async def verify_email_get(
         
         coll = trial_collection()
         
-        # Find the user's current verification record
-        user = await coll.find_one({
-            "email": email,
-            "email_verified": False
-        })
+        # Find the user
+        user = await coll.find_one({"email": email})
         
         if not user:
-            print(f"❌ No pending verification found for: {email}")
+            print(f"❌ No user found for: {email}")
             return RedirectResponse(
                 url=f"{frontend_url}/verify-code?email={safe_email}&error=not_found"
+            )
+        
+        # ⭐ CRITICAL CHECK: If already verified, redirect to login
+        if user.get("email_verified", False):
+            print(f"⚠️ Email already verified, redirecting to login: {email}")
+            return RedirectResponse(
+                url=f"{frontend_url}/login?email={safe_email}&message=already_verified"
+            )
+        
+        # ⭐⭐ NEW CHECK: Check if status is "pending"
+        user_status = user.get("status", "").lower()
+        if user_status != "pending":
+            print(f"❌ User status is not 'pending': {user_status}")
+            
+            # Determine appropriate message
+            if user_status == "verified":
+                message = "already_verified"
+            elif user_status == "expired":
+                message = "verification_expired"
+            elif user_status == "rejected":
+                message = "verification_rejected"
+            elif user_status == "approved":
+                message = "already_approved"
+            elif user_status == "suspended":
+                message = "account_suspended"
+            else:
+                message = f"invalid_status_{user_status}"
+            
+            return RedirectResponse(
+                url=f"{frontend_url}/login?email={safe_email}&message={message}"
             )
         
         # Get the verification code from the database
@@ -307,42 +379,46 @@ async def verify_email_with_code(
         
         coll = trial_collection()
         
-        # Find user by email and verification code
-        user = await coll.find_one({
-            "email": email,
-            "verification_token": verification_code,
-            "email_verified": False
-        })
+        # Find user by email
+        user = await coll.find_one({"email": email})
         
         if not user:
-            # Check if user exists but with wrong code
-            user_exists = await coll.find_one({"email": email})
-            if user_exists:
-                if user_exists.get("email_verified", False):
-                    # Already verified - generate token and allow proceeding
-                    access_token = create_access_token({
-                        "user_id": str(user_exists["_id"]),
-                        "email": email,
-                        "domain_id": user_exists.get("domain_id")
-                    })
-                    return VerificationResponse(
-                        status="success",
-                        message="Email already verified",
-                        email=email,
-                        domain_id=user_exists.get("domain_id"),
-                        access_token=access_token,
-                        email_verified=True
-                    )
-                else:
-                    raise HTTPException(
-                        status_code=400, 
-                        detail="Invalid verification code. Please check and try again."
-                    )
-            else:
-                raise HTTPException(
-                    status_code=404, 
-                    detail="No account found with this email"
-                )
+            raise HTTPException(
+                status_code=404, 
+                detail="No account found with this email"
+            )
+        
+        # ⭐ CHECK: If already verified, generate token and return success
+        if user.get("email_verified", False):
+            access_token = create_access_token({
+                "user_id": str(user["_id"]),
+                "email": email,
+                "domain_id": user.get("domain_id")
+            })
+            return VerificationResponse(
+                status="success",
+                message="Email already verified",
+                email=email,
+                domain_id=user.get("domain_id"),
+                access_token=access_token,
+                email_verified=True
+            )
+        
+        # ⭐⭐ NEW CRITICAL CHECK: Only allow if status is "pending"
+        user_status = user.get("status", "").lower()
+        if user_status != "pending":
+            raise HTTPException(
+                status_code=400, 
+                detail=f"Verification not allowed. Current status: {user_status}. Please contact support."
+            )
+        
+        # Check if code matches
+        stored_code = user.get("verification_token")
+        if stored_code != verification_code:
+            raise HTTPException(
+                status_code=400, 
+                detail="Invalid verification code. Please check and try again."
+            )
         
         # Check code expiration
         current_time = datetime.utcnow()
@@ -362,7 +438,9 @@ async def verify_email_with_code(
                 "email_verified": True,
                 "status": "verified",
                 "verified_at": datetime.utcnow(),
-                "updated_at": datetime.utcnow()
+                "updated_at": datetime.utcnow(),
+                "verification_token": None,
+                "verification_token_expires": None
             }}
         )
         
@@ -466,6 +544,14 @@ async def verify_email_post(
                 email_verified=True
             )
         
+        # ⭐⭐ NEW CHECK: Check if status is "pending"
+        user_status = user.get("status", "").lower()
+        if user_status != "pending":
+            raise HTTPException(
+                status_code=400, 
+                detail=f"Verification not allowed. Current status: {user_status}"
+            )
+        
         # Check token expiration
         current_time = datetime.utcnow()
         if current_time > user["verification_token_expires"]:
@@ -479,7 +565,9 @@ async def verify_email_post(
                 "email_verified": True,
                 "status": "verified",
                 "verified_at": datetime.utcnow(),
-                "updated_at": datetime.utcnow()
+                "updated_at": datetime.utcnow(),
+                "verification_token": None,
+                "verification_token_expires": None
             }}
         )
         
@@ -553,6 +641,14 @@ async def resend_verification_code(email: str = Form(...)):
                     detail="No pending verification found for this email"
                 )
         
+        # ⭐⭐ NEW CHECK: Check if status is "pending" before resending
+        user_status = user.get("status", "").lower()
+        if user_status != "pending":
+            raise HTTPException(
+                status_code=400, 
+                detail=f"Cannot resend verification code. Current status: {user_status}"
+            )
+        
         # Generate new 6-digit code
         new_code = generate_verification_token()
         new_expires = datetime.utcnow() + timedelta(minutes=120)  # 2 hours
@@ -564,7 +660,7 @@ async def resend_verification_code(email: str = Form(...)):
                 "verification_token": new_code,
                 "verification_token_expires": new_expires,
                 "updated_at": datetime.utcnow(),
-                "status": "pending"
+                "status": "pending"  # Ensure status remains pending
             }}
         )
         
@@ -627,7 +723,7 @@ async def check_verification_status(email: str = Form(...)):
             detail="Failed to check verification status"
         )
 
-# NEW: Auto-verify email endpoint
+# UPDATED: Auto-verify email endpoint with proper status checks
 @router.get("/auto-verify-email")
 async def auto_verify_email(
     email: str = Query(...),
@@ -635,56 +731,127 @@ async def auto_verify_email(
 ):
     """
     Auto-verify email when user clicks the link in email
+    Single-use verification link - redirects to appropriate page
+    Only allows verification if status is "pending"
     """
     try:
-        print(f"🔍 Auto-verifying email: {email} with code: {code}")
+        email = urllib.parse.unquote_plus(email)
+        code = urllib.parse.unquote_plus(code)
         
-        # Validate inputs
+        print(f"🔍 Auto-verify request - Email: {email}, Code: {code}")
+        
         if not email or not code:
             print("❌ Missing email or code")
-            raise HTTPException(status_code=400, detail="Email and code are required")
+            frontend_url = get_frontend_base_url()
+            return RedirectResponse(
+                url=f"{frontend_url}/verify-code?email={urllib.parse.quote_plus(email)}&error=invalid_request"
+            )
         
-        # Check if code is 6 digits
         if len(code) != 6 or not code.isdigit():
             print(f"❌ Invalid code format: {code}")
-            raise HTTPException(status_code=400, detail="Invalid verification code format")
+            frontend_url = get_frontend_base_url()
+            return RedirectResponse(
+                url=f"{frontend_url}/verify-code?email={urllib.parse.quote_plus(email)}&error=invalid_code"
+            )
         
         coll = trial_collection()
-        
-        # Find user by email and code
-        user = await coll.find_one({
-            "email": email,
-            "verification_token": code,  # This is your 6-digit code
-            "email_verified": False  # Only verify if not already verified
-        })
+        user = await coll.find_one({"email": email})
         
         if not user:
-            print(f"❌ User not found or already verified: {email}")
-            raise HTTPException(status_code=404, detail="Invalid verification code or email already verified")
+            print(f"❌ User not found: {email}")
+            frontend_url = get_frontend_base_url()
+            return RedirectResponse(
+                url=f"{frontend_url}/signup?error=user_not_found"
+            )
         
-        # Check if code expired
+        # ⭐ CRITICAL CHECK: If already verified, redirect to login with message
+        if user.get("email_verified", False):
+            print(f"⚠️ Email already verified: {email}")
+            frontend_url = get_frontend_base_url()
+            safe_email = urllib.parse.quote_plus(email)
+            return RedirectResponse(
+                url=f"{frontend_url}/login?email={safe_email}&message=already_verified"
+            )
+        
+        # ⭐⭐ CRITICAL CHECK: Check if status is "pending"
+        user_status = user.get("status", "").lower()
+        if user_status != "pending":
+            print(f"❌ User status is not 'pending': {user_status}")
+            frontend_url = get_frontend_base_url()
+            safe_email = urllib.parse.quote_plus(email)
+            
+            # Determine appropriate message based on status
+            if user_status == "verified":
+                message = "already_verified"
+            elif user_status == "expired":
+                message = "verification_expired"
+            elif user_status == "rejected":
+                message = "verification_rejected"
+            elif user_status == "approved":
+                message = "already_approved"
+            elif user_status == "suspended":
+                message = "account_suspended"
+            else:
+                message = f"invalid_status_{user_status}"
+            
+            return RedirectResponse(
+                url=f"{frontend_url}/login?email={safe_email}&message={message}"
+            )
+        
+        # CHECK: Verify the code matches
+        stored_code = user.get("verification_token")
+        if stored_code != code:
+            print(f"❌ Code mismatch - Expected: {stored_code}, Got: {code}")
+            frontend_url = get_frontend_base_url()
+            return RedirectResponse(
+                url=f"{frontend_url}/verify-code?email={urllib.parse.quote_plus(email)}&error=invalid_code"
+            )
+        
+        # CHECK: Verify code hasn't expired
         current_time = datetime.utcnow()
-        if current_time > user["verification_token_expires"]:
-            print(f"❌ Code expired for: {email}")
-            raise HTTPException(status_code=410, detail="Verification code has expired")
+        token_expires = user.get("verification_token_expires")
         
-        # ✅ UPDATE THE DATABASE: Change email_verified to true
+        if not token_expires or current_time > token_expires:
+            print(f"❌ Code expired for: {email}")
+            frontend_url = get_frontend_base_url()
+            return RedirectResponse(
+                url=f"{frontend_url}/verify-code?email={urllib.parse.quote_plus(email)}&error=expired"
+            )
+        
+        # ✅ ALL CHECKS PASSED - Update database
+        print(f"✅ All checks passed. Verifying email: {email}")
+        
         update_result = await coll.update_one(
             {"_id": user["_id"]},
             {"$set": {
-                "email_verified": True,  # This is what you wanted
-                "status": "verified",
+                "email_verified": True,
+                "status": "verified",  # Change status from "pending" to "verified"
                 "verified_at": datetime.utcnow(),
-                "updated_at": datetime.utcnow()
+                "updated_at": datetime.utcnow(),
+                # IMPORTANT: Clear the verification token so it can't be reused
+                "verification_token": None,
+                "verification_token_expires": None
             }}
         )
         
         if update_result.modified_count == 0:
-            print(f"❌ Failed to update database for: {email}")
-            raise HTTPException(status_code=500, detail="Failed to verify email")
+            print(f"❌ Database update failed for: {email}")
+            frontend_url = get_frontend_base_url()
+            return RedirectResponse(
+                url=f"{frontend_url}/verify-code?email={urllib.parse.quote_plus(email)}&error=verification_failed"
+            )
         
-        print(f"✅ SUCCESS: Email verified for {email}")
-        print(f"✅ Database updated: email_verified = True")
+        print(f"✅ SUCCESS: Email verified and token cleared for {email}")
+        print(f"📊 Status updated from 'pending' to 'verified'")
+        
+        # Create tenant collection
+        try:
+            domain = user.get("domain")
+            if domain:
+                await ensure_tenant_collection(domain)
+                print(f"✅ Tenant collection ensured for domain: {domain}")
+        except Exception as e:
+            print(f"⚠️ Tenant collection creation failed (non-critical): {e}")
         
         # Generate access token
         access_token = create_access_token({
@@ -693,39 +860,22 @@ async def auto_verify_email(
             "domain_id": user.get("domain_id")
         })
         
-        # Redirect to organization setup page
+        # ⭐ REDIRECT TO ORGANIZATION SETUP PAGE (only if status was pending and is now verified)
         frontend_url = get_frontend_base_url()
-        safe_email = urllib.parse.quote(email)
+        safe_email = urllib.parse.quote_plus(email)
         
-        # Create redirect URL with success parameters
         redirect_url = f"{frontend_url}/OrganizationSetup?email={safe_email}&verified=true&token={access_token}"
         
-        print(f"🔀 Redirecting to: {redirect_url}")
-        return RedirectResponse(url=redirect_url)
-        
-    except HTTPException as he:
-        print(f"❌ HTTP Error in auto-verify: {he.detail}")
-        frontend_url = get_frontend_base_url()
-        safe_email = urllib.parse.quote(email) if email else ""
-        
-        # Redirect with appropriate error
-        if he.status_code == 404:
-            redirect_url = f"{frontend_url}/verify-code?email={safe_email}&error=invalid_code"
-        elif he.status_code == 410:
-            redirect_url = f"{frontend_url}/verify-code?email={safe_email}&error=expired"
-        elif he.status_code == 400:
-            redirect_url = f"{frontend_url}/verify-code?email={safe_email}&error=invalid_format"
-        else:
-            redirect_url = f"{frontend_url}/verify-code?email={safe_email}&error=server_error"
-        
+        print(f"🔀 Redirecting to Organization Setup: {redirect_url}")
         return RedirectResponse(url=redirect_url)
         
     except Exception as e:
-        print(f"❌ Error in auto-verify: {str(e)}")
+        print(f"❌ Unexpected error in auto-verify: {str(e)}")
         import traceback
         traceback.print_exc()
+        
         frontend_url = get_frontend_base_url()
-        safe_email = urllib.parse.quote(email) if email else ""
+        safe_email = urllib.parse.quote_plus(email) if email else ""
         return RedirectResponse(
             url=f"{frontend_url}/verify-code?email={safe_email}&error=server_error"
         )
@@ -743,11 +893,15 @@ async def check_verification_needed(email: str = Query(...)):
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
     
+    is_verified = user.get("email_verified", False)
+    user_status = user.get("status", "").lower()
+    
     return {
         "email": user["email"],
-        "email_verified": user.get("email_verified", False),
-        "needs_verification": not user.get("email_verified", True),
-        "status": user.get("status", "unknown")
+        "email_verified": is_verified,
+        "needs_verification": not is_verified,
+        "status": user_status,
+        "can_verify": user_status == "pending"  # ⭐ NEW: Indicates if user can verify
     }
 
 # Get current verification code (for debugging/testing)
@@ -768,6 +922,15 @@ async def get_verification_code(email: str = Query(...)):
             "email": user["email"],
             "email_verified": True,
             "message": "Email already verified"
+        }
+    
+    # ⭐ CHECK: Only show code if status is "pending"
+    user_status = user.get("status", "").lower()
+    if user_status != "pending":
+        return {
+            "email": user["email"],
+            "status": user_status,
+            "message": f"Cannot get code. User status is: {user_status}"
         }
     
     code = user.get("verification_token", "")
@@ -912,7 +1075,8 @@ async def get_trial(email: Optional[str] = Query(None), domain_id: Optional[str]
         "domain_id": trial.get("domain_id"),
         "countryCode": trial.get("countryCode"), 
         "mobile": trial.get("mobile"),
-        "email_verified": trial.get("email_verified", False)
+        "email_verified": trial.get("email_verified", False),
+        "status": trial.get("status", "unknown")  # ⭐ ADDED: Include status
     }
 
 @router.get("/all-defaults", response_model=dict)
@@ -1102,6 +1266,48 @@ async def debug_signups():
         "signups": signups
     }
 
+
+@router.post("/check-email-verified")
+async def check_email_verified(email: str = Form(...)):
+    """
+    Check if email is verified before allowing signin
+    """
+    try:
+        coll = trial_collection()
+        
+        user = await coll.find_one({"email": email})
+        
+        if not user:
+            raise HTTPException(
+                status_code=404, 
+                detail="Email not registered. Please sign up first."
+            )
+        
+        is_verified = user.get("email_verified", False)
+        user_status = user.get("status", "").lower()
+        
+        if not is_verified or user_status != "verified":
+            raise HTTPException(
+                status_code=403,
+                detail="Email not verified. Please check your inbox for the verification link."
+            )
+        
+        return {
+            "email": email,
+            "email_verified": True,
+            "status": user_status,
+            "message": "Email verified. You can proceed to sign in."
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        print(f"❌ Error checking email verification: {str(e)}")
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to check email verification status"
+        )
+
 @router.get("/health")
 async def health_check():
     """Health check endpoint"""
@@ -1120,4 +1326,3 @@ async def health_check():
             "error": str(e),
             "timestamp": datetime.utcnow().isoformat()
         }
-   

@@ -8,6 +8,8 @@ class OrganizationBase(BaseModel):
     legal_name: Optional[str] = None
     registration_number: Optional[str] = None
     address: Optional[str] = None
+    address_line1: Optional[str] = None  # ADD THIS LINE
+    address_line2: Optional[str] = None
     country: Optional[str] = None
     contact_email: Optional[EmailStr] = None
     contact_phone: Optional[str] = None
@@ -34,3 +36,7 @@ class OrganizationResponse(OrganizationBase):
     id: str
     domain_id: str
     email: str
+
+
+class logo(BaseModel):
+    logourl: Optional[str] = None
