@@ -22,7 +22,7 @@ if os.getenv('S3_TENANT_ID'):
     print(f"S3_TENANT_ID (first 10): {os.getenv('S3_TENANT_ID')[:10]}...")
 print("="*60)
 
-
+from signup.cleanup import start_cleanup_scheduler   # ← NEW
 from signup.routes import router as trial_router
 from otp.routes import router as otp_router
 from organization.routes import router as organization_router
@@ -62,6 +62,11 @@ app.include_router(department_router, prefix="/hrmsapi/department", tags=["Depar
 app.include_router(designation_router, prefix="/hrmsapi/designation", tags=["Designation"])
 app.include_router(email_config_router, prefix="/hrmsapi/email_config", tags=["Email Config"])
 app.include_router(contact_router, prefix="/hrmsapi/contact", tags=["Contact"])
+
+
+start_cleanup_scheduler()
+print("Cleanup scheduler STARTED → unverified signups will vanish after 24 hours")
+
 @app.get("/")
 def root():
     return {"message": "HRMS Trial Signup API is running!"}

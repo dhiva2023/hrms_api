@@ -27,8 +27,8 @@ JWT_SECRET = os.getenv("JWT_SECRET", "changeme")
 JWT_ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
 JWT_ACCESS_EXPIRE_MIN_MINUTES = int(os.getenv("JWT_ACCESS_EXPIRE_MIN_MINUTES", "60"))
 
-FRONTEND_BASE = os.getenv("FRONTEND_BASE_URL", "http://localhost:3000")
-BACKEND_BASE = os.getenv("BACKEND_BASE_URL", "http://192.168.1.113:7001")
+FRONTEND_BASE = os.getenv("FRONTEND_BASE_URL", "https://demohrms.ngxcorp.com")
+BACKEND_BASE = os.getenv("BACKEND_BASE_URL", "https://yenerp.com")
 
 # ---------- Mongo helpers ----------
 _client: Optional[AsyncIOMotorClient] = None

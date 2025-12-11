@@ -12,7 +12,6 @@ import httpx
 from bson import ObjectId
 import jwt
 from pydantic import EmailStr
-
 from otp.utils import generate_otp, otp_collection
 from .models import SignupModel, TrialSignup, TrialResponse, VerificationResponse
 from signup.utils import (
@@ -20,8 +19,8 @@ from signup.utils import (
     FRONTEND_BASE,
     send_notification,
     trial_collection,
-    extract_domain, 
-    send_verification_email, 
+    extract_domain,
+    send_verification_email,
     generate_country_codes,
     ensure_tenant_collection,
     create_access_token,
@@ -31,14 +30,22 @@ from signup.utils import (
     cleanup_expired_verifications,
     COUNTRY_CODES
 )
+from .cleanup import (
+    cleanup_unverified_signups, 
+    start_cleanup_scheduler,
+    stop_cleanup_scheduler,
+    get_cleanup_stats,
+    create_test_signup,
+    run_test_cleanup_cycle,
+    EXPIRY_MINUTES,
+    SCHEDULE_MINUTES
+)
 
 router = APIRouter()
-
 # Constants
 FREE_EMAIL_DOMAINS = {"gmail.com", "yahoo.com", "hotmail.com", "outlook.com", "protonmail.com"}
 OTP_EXPIRY_MINUTES = 10
-VERIFICATION_TOKEN_EXPIRY_MINUTES = 120  # 2 hours
-
+VERIFICATION_TOKEN_EXPIRY_MINUTES = 120 # 2 hours
 # OTP Functions
 def generate_otp() -> str:
     return "".join(random.choices(string.digits, k=4))
@@ -60,7 +67,6 @@ async def _send_sms(phone: str, otp: str) -> bool:
         except Exception as e:
             print("SMS Error:", e)
             return False
-
 # UPDATED: Verification email function with code in URL for auto-fill
 def send_verification_email(email: str, name: str, code: str):
     """Send 6-digit verification code via email with auto-fill link"""
@@ -79,8 +85,8 @@ def send_verification_email(email: str, name: str, code: str):
     manual_link = f"{frontend_url}/verify-code?email={safe_email}&code={safe_code}"
     
     print(f"📧 Email links for {email}:")
-    print(f"   Auto-verify: {auto_verify_link}")
-    print(f"   Manual: {manual_link}")
+    print(f" Auto-verify: {auto_verify_link}")
+    print(f" Manual: {manual_link}")
     
     html = f"""
     <div style="font-family: Arial, sans-serif; max-width: 600px; margin: auto; padding: 30px; border: 1px solid #e0e0e0; border-radius: 12px; background: #ffffff;">
@@ -88,16 +94,14 @@ def send_verification_email(email: str, name: str, code: str):
         <p style="font-size: 16px; color: #333; line-height: 1.6;">
             Thank you for signing up for your <strong>15-day free VMASOFT HRMS trial</strong>.
         </p>
-
         <div style="text-align: center; margin: 40px 0;">
             <div style="font-size: 32px; font-weight: bold; letter-spacing: 8px; color: #1a5fb4; background: #f0f7ff; padding: 20px; border-radius: 12px; display: inline-block;">
                 {code[0]} {code[1]} {code[2]} {code[3]} {code[4]} {code[5]}
             </div>
         </div>
-
                 <!-- VERIFICATION BUTTON -->
-    <p style="text-align: center; margin: 30px 0;">        
-        <a href="{auto_verify_link}" 
+    <p style="text-align: center; margin: 30px 0;">
+        <a href="{auto_verify_link}"
            target="_blank"
            rel="noopener noreferrer"
            style="
@@ -122,15 +126,13 @@ def send_verification_email(email: str, name: str, code: str):
                 This link can only be used once and expires in 2 hours.
             </p>
         </div>
-
         <div style="margin-top: 20px; padding: 15px; background: #f0f7ff; border-radius: 8px;">
             <p style="margin: 0; color: #1a5fb4; font-size: 14px;">
                 <strong>Alternative Method:</strong><br>
-                If the button doesn't work, click here for manual code entry: 
+                If the button doesn't work, click here for manual code entry:
                 <a href="{manual_link}" style="color: #1a5fb4; text-decoration: underline;">{manual_link}</a>
             </p>
         </div>
-
         <p style="font-size: 12px; color: #999; text-align: center; margin-top: 40px;">
             If you didn't request this signup, please ignore this email.<br>
             This verification code will expire in 2 hours.
@@ -138,21 +140,17 @@ def send_verification_email(email: str, name: str, code: str):
     </div>
     """
     send_notification(email, subject, html)
-
-
 # ⭐ CRITICAL: Ensure these functions return the correct URLs
 def get_frontend_base_url() -> str:
     """Get frontend URL - checks environment"""
     base = FRONTEND_BASE.rstrip("/")
     print(f"🌐 Frontend URL: {base}")
     return base
-
 def get_backend_base_url() -> str:
     """Get backend URL - checks environment"""
     base = BACKEND_BASE.rstrip("/")
     print(f"🔧 Backend URL: {base}")
     return base
-
 @router.post("/signup", response_model=TrialResponse)
 async def create_trial_signup(
     firstName: str = Form(...),
@@ -171,14 +169,12 @@ async def create_trial_signup(
         # Validate inputs
         if designation and not re.match(r"^[a-zA-Z0-9\s&()-]{1,100}$", designation):
             raise HTTPException(status_code=400, detail="Invalid designation format")
-
         base_domain = extract_domain(email)
         if not base_domain:
             raise HTTPException(status_code=400, detail="Invalid email format")
         
         if base_domain.lower() in {d.lower() for d in FREE_EMAIL_DOMAINS}:
             raise HTTPException(status_code=400, detail="Free email domains are not allowed. Please use a corporate email.")
-
         coll = trial_collection()
         
         # Check if email already exists (any status)
@@ -205,7 +201,6 @@ async def create_trial_signup(
                 detail= f"A trial has already been requested for your domain '{base_domain}' "
                        f"using '{existing_email}'. "
                        "Please check that email for the verification link."
-
             )
         domain_id = str(ObjectId())
         trial_start = datetime.utcnow()
@@ -234,7 +229,6 @@ async def create_trial_signup(
             "created_at": datetime.utcnow(),
             "updated_at": datetime.utcnow()
         }
-
         # Store in main collection
         result = await coll.insert_one(signup_data)
         print(f"✅ Signup data stored with ID: {result.inserted_id}")
@@ -248,14 +242,13 @@ async def create_trial_signup(
         # Send verification email with 6-digit code and auto-fill link
         print(f"📧 Sending verification email to: {email}")
         send_verification_email(email, firstName, verification_token)
-
         return TrialResponse(
             id=domain_id,
             trial_start=trial_start,
             trial_end=trial_end,
             domain_id=domain_id,
             message=f"Welcome {firstName}! Please check your email for the 6-digit verification code.",
-            verification_token=verification_token  # Keep for backward compatibility
+            verification_token=verification_token # Keep for backward compatibility
         )
     
     except HTTPException:
@@ -265,7 +258,6 @@ async def create_trial_signup(
         import traceback
         print(f"❌ Traceback: {traceback.format_exc()}")
         raise HTTPException(status_code=500, detail="Internal server error during signup")
-
 # UPDATED: Verify-email GET endpoint with auto-fill functionality
 @router.get("/verify-email")
 async def verify_email_get(
@@ -356,7 +348,6 @@ async def verify_email_get(
         return RedirectResponse(
             url=f"{frontend_url}/verify-code?error=server_error"
         )
-
 # UPDATED: Verify email with code endpoint
 @router.post("/verify-email-code", response_model=VerificationResponse)
 async def verify_email_with_code(
@@ -373,7 +364,7 @@ async def verify_email_with_code(
         # Validate code format - must be exactly 6 digits
         if not re.match(r"^\d{6}$", verification_code):
             raise HTTPException(
-                status_code=400, 
+                status_code=400,
                 detail="Verification code must be exactly 6 digits"
             )
         
@@ -384,7 +375,7 @@ async def verify_email_with_code(
         
         if not user:
             raise HTTPException(
-                status_code=404, 
+                status_code=404,
                 detail="No account found with this email"
             )
         
@@ -408,7 +399,7 @@ async def verify_email_with_code(
         user_status = user.get("status", "").lower()
         if user_status != "pending":
             raise HTTPException(
-                status_code=400, 
+                status_code=400,
                 detail=f"Verification not allowed. Current status: {user_status}. Please contact support."
             )
         
@@ -416,7 +407,7 @@ async def verify_email_with_code(
         stored_code = user.get("verification_token")
         if stored_code != verification_code:
             raise HTTPException(
-                status_code=400, 
+                status_code=400,
                 detail="Invalid verification code. Please check and try again."
             )
         
@@ -427,7 +418,7 @@ async def verify_email_with_code(
         if token_expires and current_time > token_expires:
             print(f"⏰ Verification code expired for: {email}")
             raise HTTPException(
-                status_code=410, 
+                status_code=410,
                 detail="This verification code has expired. Please request a new code."
             )
         
@@ -446,7 +437,7 @@ async def verify_email_with_code(
         
         if update_result.modified_count == 0:
             raise HTTPException(
-                status_code=500, 
+                status_code=500,
                 detail="Failed to verify email. Please try again."
             )
         
@@ -486,16 +477,15 @@ async def verify_email_with_code(
         import traceback
         print(f"❌ Traceback: {traceback.format_exc()}")
         raise HTTPException(
-            status_code=500, 
+            status_code=500,
             detail="Internal server error during verification"
         )
-
 # Keep old POST endpoint for backward compatibility (optional)
 @router.post("/verify-email", response_model=VerificationResponse)
 async def verify_email_post(
     request: Request,
     email: str = Form(...),
-    token: str = Form(None)  # Make token optional for header-based auth
+    token: str = Form(None) # Make token optional for header-based auth
 ):
     """
     POST endpoint for email verification with secure token handling
@@ -548,7 +538,7 @@ async def verify_email_post(
         user_status = user.get("status", "").lower()
         if user_status != "pending":
             raise HTTPException(
-                status_code=400, 
+                status_code=400,
                 detail=f"Verification not allowed. Current status: {user_status}"
             )
         
@@ -606,7 +596,6 @@ async def verify_email_post(
         import traceback
         print(f"❌ Traceback: {traceback.format_exc()}")
         raise HTTPException(status_code=500, detail="Internal server error during verification")
-
 # UPDATED: Resend verification code endpoint
 @router.post("/resend-verification-code")
 async def resend_verification_code(email: str = Form(...)):
@@ -632,12 +621,12 @@ async def resend_verification_code(email: str = Form(...)):
             })
             if verified_user:
                 raise HTTPException(
-                    status_code=400, 
+                    status_code=400,
                     detail="Email is already verified. Please proceed to login."
                 )
             else:
                 raise HTTPException(
-                    status_code=404, 
+                    status_code=404,
                     detail="No pending verification found for this email"
                 )
         
@@ -645,13 +634,13 @@ async def resend_verification_code(email: str = Form(...)):
         user_status = user.get("status", "").lower()
         if user_status != "pending":
             raise HTTPException(
-                status_code=400, 
+                status_code=400,
                 detail=f"Cannot resend verification code. Current status: {user_status}"
             )
         
         # Generate new 6-digit code
         new_code = generate_verification_token()
-        new_expires = datetime.utcnow() + timedelta(minutes=120)  # 2 hours
+        new_expires = datetime.utcnow() + timedelta(minutes=120) # 2 hours
         
         # Update user with new code
         update_result = await coll.update_one(
@@ -660,13 +649,13 @@ async def resend_verification_code(email: str = Form(...)):
                 "verification_token": new_code,
                 "verification_token_expires": new_expires,
                 "updated_at": datetime.utcnow(),
-                "status": "pending"  # Ensure status remains pending
+                "status": "pending" # Ensure status remains pending
             }}
         )
         
         if update_result.modified_count == 0:
             raise HTTPException(
-                status_code=500, 
+                status_code=500,
                 detail="Failed to generate new verification code"
             )
         
@@ -686,10 +675,9 @@ async def resend_verification_code(email: str = Form(...)):
     except Exception as e:
         print(f"❌ Error resending verification code: {str(e)}")
         raise HTTPException(
-            status_code=500, 
+            status_code=500,
             detail="Failed to resend verification code"
         )
-
 # UPDATED: Check verification status endpoint
 @router.post("/check-verification-status")
 async def check_verification_status(email: str = Form(...)):
@@ -722,7 +710,6 @@ async def check_verification_status(email: str = Form(...)):
             status_code=500,
             detail="Failed to check verification status"
         )
-
 # UPDATED: Auto-verify email endpoint with proper status checks
 @router.get("/auto-verify-email")
 async def auto_verify_email(
@@ -825,7 +812,7 @@ async def auto_verify_email(
             {"_id": user["_id"]},
             {"$set": {
                 "email_verified": True,
-                "status": "verified",  # Change status from "pending" to "verified"
+                "status": "verified", # Change status from "pending" to "verified"
                 "verified_at": datetime.utcnow(),
                 "updated_at": datetime.utcnow(),
                 # IMPORTANT: Clear the verification token so it can't be reused
@@ -879,7 +866,6 @@ async def auto_verify_email(
         return RedirectResponse(
             url=f"{frontend_url}/verify-code?email={safe_email}&error=server_error"
         )
-
 # Check if verification is needed
 @router.get("/check-verification-needed")
 async def check_verification_needed(email: str = Query(...)):
@@ -901,9 +887,8 @@ async def check_verification_needed(email: str = Query(...)):
         "email_verified": is_verified,
         "needs_verification": not is_verified,
         "status": user_status,
-        "can_verify": user_status == "pending"  # ⭐ NEW: Indicates if user can verify
+        "can_verify": user_status == "pending" # ⭐ NEW: Indicates if user can verify
     }
-
 # Get current verification code (for debugging/testing)
 @router.get("/get-verification-code")
 async def get_verification_code(email: str = Query(...)):
@@ -956,7 +941,6 @@ async def get_verification_code(email: str = Query(...)):
         "expires_at": expires,
         "message": "Current verification code"
     }
-
 # OTP Endpoints
 @router.post("/send-otp")
 async def send_otp_endpoint(phone: str = Form(...)):
@@ -968,22 +952,17 @@ async def send_otp_endpoint(phone: str = Form(...)):
     otp = generate_otp()
     now = datetime.utcnow()
     expires = now + timedelta(minutes=OTP_EXPIRY_MINUTES)
-
     # Validate OTP is exactly 4 digits
     if not re.match(r'^\d{4}$', otp):
         raise HTTPException(status_code=500, detail="Invalid OTP generated")
-
     if not await _send_sms(phone, otp):
         raise HTTPException(status_code=500, detail="Failed to send OTP")
-
     existing = await coll.find_one({"phone": phone})
     if existing:
         await coll.update_one({"_id": existing["_id"]}, {"$set": {"otp": otp, "expires_at": expires, "verified": False, "updated_at": now}})
     else:
         await coll.insert_one({"phone": phone, "otp": otp, "expires_at": expires, "verified": False, "created_at": now, "updated_at": now})
-
     return {"status": "OTP sent successfully", "expires_in": OTP_EXPIRY_MINUTES}
-
 @router.post("/resend-otp")
 async def resend_otp(phone: str = Form(...)):
     # Validate phone number format
@@ -994,21 +973,16 @@ async def resend_otp(phone: str = Form(...)):
     existing = await coll.find_one({"phone": phone})
     if not existing:
         raise HTTPException(status_code=400, detail="No OTP found. Please request a new OTP.")
-
     otp = generate_otp()
     now = datetime.utcnow()
     expires = now + timedelta(minutes=OTP_EXPIRY_MINUTES)
-
     # Validate OTP is exactly 4 digits
     if not re.match(r'^\d{4}$', otp):
         raise HTTPException(status_code=500, detail="Invalid OTP generated")
-
     if not await _send_sms(phone, otp):
         raise HTTPException(status_code=500, detail="Failed to resend OTP")
-
     await coll.update_one({"_id": existing["_id"]}, {"$set": {"otp": otp, "expires_at": expires, "verified": False, "updated_at": now}})
     return {"status": "OTP resent successfully", "expires_in": OTP_EXPIRY_MINUTES}
-
 @router.post("/verify-otp")
 async def verify_otp(phone: str = Form(...), otp: str = Form(...)):
     # Validate phone number format
@@ -1029,30 +1003,23 @@ async def verify_otp(phone: str = Form(...), otp: str = Form(...)):
         raise HTTPException(status_code=400, detail="OTP expired")
     if record["otp"] != otp:
         raise HTTPException(status_code=400, detail="Invalid OTP")
-
     await coll.update_one({"_id": record["_id"]}, {"$set": {"verified": True, "verified_at": datetime.utcnow()}})
     return {"status": "OTP verified successfully"}
-
 # Other endpoints
 @router.get("/countries")
 async def get_all_countries():
     return COUNTRY_CODES
-
 @router.post("/test-signup")
 async def test_signup(data: SignupModel):
     print("Received signup data:", data.dict())
-
     coll = trial_collection()
-
     result = await coll.insert_one(data.dict())
-
     return {
         "status": "success",
         "message": "Data inserted successfully",
         "inserted_id": str(result.inserted_id),
         "received": data.dict()
     }
-
 @router.get("/get")
 async def get_trial(email: Optional[str] = Query(None), domain_id: Optional[str] = Query(None)):
     if not email and not domain_id:
@@ -1066,19 +1033,18 @@ async def get_trial(email: Optional[str] = Query(None), domain_id: Optional[str]
         raise HTTPException(status_code=404, detail="Trial not found")
     
     return {
-        "id": str(trial["_id"]), 
-        "email": trial["email"], 
+        "id": str(trial["_id"]),
+        "email": trial["email"],
         "companyName": trial.get("companyName"),
-        "trial_start": trial.get("trial_start"), 
+        "trial_start": trial.get("trial_start"),
         "trial_end": trial.get("trial_end"),
-        "domain": trial.get("domain"), 
+        "domain": trial.get("domain"),
         "domain_id": trial.get("domain_id"),
-        "countryCode": trial.get("countryCode"), 
+        "countryCode": trial.get("countryCode"),
         "mobile": trial.get("mobile"),
         "email_verified": trial.get("email_verified", False),
-        "status": trial.get("status", "unknown")  # ⭐ ADDED: Include status
+        "status": trial.get("status", "unknown") # ⭐ ADDED: Include status
     }
-
 @router.get("/all-defaults", response_model=dict)
 async def get_all_defaults():
     """Return default designations and all industry types."""
@@ -1092,7 +1058,6 @@ async def get_all_defaults():
         "Admin",
         "Manager",
     ]
-
     industries = [
         "Information Technology",
         "Software Development",
@@ -1238,19 +1203,16 @@ async def get_all_defaults():
         "3D Printing / Additive Manufacturing",
         "Other"
     ]
-
     return {
         "designations": sorted(designations),
         "industries": sorted(industries)
     }
-
 # Background tasks and cleanup
 @router.post("/cleanup-expired-verifications")
 async def cleanup_expired_verifications_endpoint(background_tasks: BackgroundTasks):
     """Trigger cleanup of expired verification records"""
     background_tasks.add_task(cleanup_expired_verifications)
     return {"status": "cleanup_started", "message": "Cleanup process started in background"}
-
 @router.get("/debug/signups")
 async def debug_signups():
     """Debug endpoint to see all signups"""
@@ -1266,47 +1228,118 @@ async def debug_signups():
         "signups": signups
     }
 
-
-@router.post("/check-email-verified")
-async def check_email_verified(email: str = Form(...)):
-    """
-    Check if email is verified before allowing signin
-    """
+@router.post("/check-email")
+async def check_email_status(email: str = Form(...)):
+    """Check if email is registered and verified"""
     try:
-        coll = trial_collection()
+        from signup.utils import trial_collection
         
-        user = await coll.find_one({"email": email})
+        email = email.lower().strip()
+        trial_coll = trial_collection()
         
+        user = await trial_coll.find_one({"email": email})
+        
+        # Scenario 1: Unregistered
         if not user:
-            raise HTTPException(
-                status_code=404, 
-                detail="Email not registered. Please sign up first."
-            )
+            return {
+                "status": "unregistered",
+                "message": "This email is not registered. Please sign up first."
+            }
         
-        is_verified = user.get("email_verified", False)
-        user_status = user.get("status", "").lower()
+        # Scenario 2: Not verified
+        if not user.get("email_verified", False):
+            return {
+                "status": "not_verified",
+                "message": "Please verify your email first. Check your inbox for the verification code."
+            }
         
-        if not is_verified or user_status != "verified":
-            raise HTTPException(
-                status_code=403,
-                detail="Email not verified. Please check your inbox for the verification link."
-            )
-        
+        # Scenario 3: Verified
         return {
-            "email": email,
-            "email_verified": True,
-            "status": user_status,
-            "message": "Email verified. You can proceed to sign in."
+            "status": "verified",
+            "message": "Email verified"
         }
         
-    except HTTPException:
-        raise
     except Exception as e:
-        print(f"❌ Error checking email verification: {str(e)}")
-        raise HTTPException(
-            status_code=500,
-            detail="Failed to check email verification status"
-        )
+        raise HTTPException(status_code=500, detail=str(e))
+    
+from .cleanup import (
+    cleanup_unverified_signups, 
+    start_cleanup_scheduler,
+    stop_cleanup_scheduler,
+    get_cleanup_stats,
+    create_test_signup,
+    run_test_cleanup_cycle,
+    EXPIRY_MINUTES,
+    SCHEDULE_MINUTES
+)
+
+# Add these routes to your existing router
+@router.post("/cleanup-unverified-signups")
+async def cleanup_unverified_signups_endpoint(background_tasks: BackgroundTasks):
+    """
+    Manual endpoint to trigger cleanup
+    Useful for testing or manual cleanup
+    """
+    background_tasks.add_task(cleanup_unverified_signups)
+    return {
+        "status": "started",
+        "test_mode": True,
+        "expiry_minutes": EXPIRY_MINUTES,
+        "message": f"Cleanup process started in background (deleting > {EXPIRY_MINUTES} minutes old)"
+    }
+
+@router.post("/force-cleanup-unverified-signups")
+async def force_cleanup_unverified_signups_endpoint():
+    """
+    Force immediate cleanup (synchronous)
+    Use with caution - blocks until complete
+    """
+    result = await cleanup_unverified_signups()
+    return result
+
+@router.get("/cleanup-stats")
+async def cleanup_stats_endpoint():
+    """
+    Get statistics about unverified signups that would be cleaned up
+    Does NOT delete anything - just reports
+    """
+    return await get_cleanup_stats()
+
+@router.post("/cleanup-test/create-test-signup")
+async def create_test_signup_endpoint(email: str = None):
+    """
+    Create a test signup for cleanup testing
+    The signup will be created with timestamp 5 minutes ago
+    So it's immediately eligible for cleanup
+    """
+    result = await create_test_signup(email)
+    return result
+
+@router.post("/cleanup-test/run-full-test")
+async def run_full_test_endpoint():
+    """
+    Run a complete test cycle:
+    1. Create test signup
+    2. Show stats
+    3. Run cleanup
+    4. Show final stats
+    """
+    result = await run_test_cleanup_cycle()
+    return result
+
+@router.get("/cleanup-test/config")
+async def get_cleanup_config():
+    """
+    Get current cleanup configuration
+    """
+    return {
+        "test_mode": True,
+        "expiry_minutes": EXPIRY_MINUTES,
+        "schedule_minutes": SCHEDULE_MINUTES,
+        "note": f"Deleting unverified signups older than {EXPIRY_MINUTES} minutes, running every {SCHEDULE_MINUTES} minute(s)",
+        "production_note": "Change EXPIRY_MINUTES to 1440 (24 hours) and SCHEDULE_MINUTES to 60 for production"
+    }
+
 
 @router.get("/health")
 async def health_check():
