@@ -42,22 +42,15 @@ async def save_location(
     image_url = None
     if image and image.filename:
         # Define upload directory
-        upload_dir = "Uploads/locations"
-        os.makedirs(upload_dir, exist_ok=True)
+        
+        
         # Generate unique filename
         timestamp = now.strftime("%Y%m%d_%H%M%S")
         file_extension = image.filename.rsplit(".", 1)[-1] if "." in image.filename else "jpg"
         filename = f"{timestamp}_{domain_id}_{email}.{file_extension}"
-        file_path = os.path.join(upload_dir, filename)
+        
 
         # Save the file
-        async with aiofiles.open(file_path, "wb") as f:
-            content = await image.read()
-            await f.write(content)
-
-
-
-
 
     data.update({
         "domain_id": domain_id,

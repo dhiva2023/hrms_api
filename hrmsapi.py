@@ -1,3 +1,4 @@
+#C:\Users\PC User\Downloads\HRMS-Backend-final\HRMS-API-main\hrmsapi.py
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -33,6 +34,9 @@ from department.routes import router as department_router
 from designation.routes import router as designation_router
 from email_config.routes import router as email_config_router 
 from contact.routes import router as contact_router
+from tenant.routes import router as tenant_router
+from selfservice.profile.routes import router as selfservice_router
+from dashboard.routes import router as dashboard_router
 
 
 app = FastAPI(
@@ -51,7 +55,7 @@ app.add_middleware(
     allow_headers=["*"],  # Allow all headers
     expose_headers=["*"],  # Expose all headers to frontend
 )
-app.mount("/static", StaticFiles(directory="uploads"), name="static")
+
 app.include_router(trial_router, prefix="/hrmsapi/trial", tags=["Trial Signup"])
 app.include_router(otp_router, prefix="/hrmsapi/otp", tags=["OTP"])
 app.include_router(organization_router, prefix="/hrmsapi/organization", tags=["Organization"])
@@ -62,6 +66,9 @@ app.include_router(department_router, prefix="/hrmsapi/department", tags=["Depar
 app.include_router(designation_router, prefix="/hrmsapi/designation", tags=["Designation"])
 app.include_router(email_config_router, prefix="/hrmsapi/email_config", tags=["Email Config"])
 app.include_router(contact_router, prefix="/hrmsapi/contact", tags=["Contact"])
+app.include_router(tenant_router, prefix="/hrmsapi/tenant", tags=["Tenant"])
+app.include_router(selfservice_router, prefix="/hrmsapi/selfservice", tags=["Self Service"])  # NEW
+app.include_router(dashboard_router, prefix="/hrmsapi/dashboard", tags=["Dashboard"])
 
 
 start_cleanup_scheduler()

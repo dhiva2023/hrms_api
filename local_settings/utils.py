@@ -6,7 +6,7 @@ import pycountry
 
 MONGO_URI =  os.getenv(
     "MONGO_URI",
-    "mongodb+srv://testuser:QhUWwueGVgL5xtNy@cluster0.wlpvoho.mongodb.net/"
+    "mongodb+srv://admin:3Kdp4Vb85XUqKB4w@cluster0.wlpvoho.mongodb.net/"
 )
 DB_NAME = "test_db"
 

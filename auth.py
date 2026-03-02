@@ -7,7 +7,7 @@ from config import Config
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="login")
 
 SECRET_KEY = Config.JWT_SECRET                  
-ALGORITHM = Config.JWT_ALGORITHM
+ALGORITHM = Config.JWT_ALGORITHM 
 ACCESS_TOKEN_EXPIRE_MINUTES = Config.JWT_ACCESS_TOKEN_EXPIRE_MINUTES
 
 def create_access_token(data: dict, expires_delta: timedelta | None = None):

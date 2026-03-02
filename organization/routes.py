@@ -6,7 +6,7 @@ from typing import Optional
 import uuid
 import logging
 from datetime import datetime
-from fastapi import APIRouter, HTTPException, Query, Request, UploadFile, File, Form
+from fastapi import APIRouter, HTTPException, Query, Request, UploadFile, File, Form , Body
 from fastapi.responses import JSONResponse
 from PIL import Image
 import boto3
@@ -238,6 +238,207 @@ async def delete_old_logo(logo_url: str, tenant_id: str) -> None:
         logger.warning(f"⚠️ Failed to delete old logo {logo_url}: {e}")
 
 # ============================
+# NEW: Tab State Management Endpoints
+# ============================
+
+@router.get("/tab-state")
+async def get_tab_state(
+    email: str = Query(..., description="User email"),
+    domain_id: str = Query(..., description="Domain ID")
+):
+    """
+    Get tab navigation state (completed and skipped tabs) for a user.
+    This replaces localStorage for tab state management.
+    """
+    logger.info(f"📥 Fetching tab state for email: {email}, domain: {domain_id}")
+    
+    try:
+        collection = get_organization_collection()
+        org = await collection.find_one({
+            "email": email,
+            "domain_id": domain_id
+        })
+        
+        if not org:
+            logger.info(f"ℹ️ No organization found - returning default tab state")
+            return {
+                "completed_tabs": [],
+                "skipped_tabs": [],
+                "message": "No saved tab state found"
+            }
+        
+        completed_tabs = org.get("setup_completed_tabs", [])
+        skipped_tabs = org.get("setup_skipped_tabs", [])
+        
+        logger.info(f"✅ Tab state retrieved: completed={len(completed_tabs)}, skipped={len(skipped_tabs)}")
+        
+        return {
+            "completed_tabs": completed_tabs,
+            "skipped_tabs": skipped_tabs,
+            "email": email,
+            "domain_id": domain_id
+        }
+        
+    except Exception as e:
+        logger.error(f"❌ Error fetching tab state: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to fetch tab state: {str(e)}")
+
+
+@router.post("/tab-state")
+async def save_tab_state(
+    request: Request,
+    payload: dict = Body(...)
+):
+    """
+    Save tab navigation state (completed and skipped tabs) to database.
+    This replaces localStorage for persistent tab state management.
+    
+    Expected payload:
+    {
+        "email": "user@example.com",
+        "domain_id": "domain123",
+        "completed_tabs": ["Organization Details", "Policy"],
+        "skipped_tabs": ["Locations"]
+    }
+    """
+    logger.info("="*60)
+    logger.info("💾 TAB STATE SAVE REQUEST")
+    logger.info(f"  📧 Email: {payload.get('email')}")
+    logger.info(f"  🔑 Domain: {payload.get('domain_id')}")
+    logger.info(f"  ✅ Completed: {payload.get('completed_tabs', [])}")
+    logger.info(f"  ⏭️ Skipped: {payload.get('skipped_tabs', [])}")
+    logger.info("="*60)
+    
+    email = payload.get("email")
+    domain_id = payload.get("domain_id")
+    completed_tabs = payload.get("completed_tabs", [])
+    skipped_tabs = payload.get("skipped_tabs", [])
+    # FIX: only remove skipped if tab is completed AND was not skipped in this request
+    skipped_tabs = [
+        tab for tab in skipped_tabs
+        if tab not in completed_tabs or tab in payload.get("skipped_tabs", [])
+]
+
+
+
+    if not email or not domain_id:
+        raise HTTPException(
+            status_code=400, 
+            detail="Email and domain_id are required"
+        )
+    
+    try:
+        collection = get_organization_collection()
+        
+        # Find organization
+        org = await collection.find_one({
+            "email": email,
+            "domain_id": domain_id
+        })
+        
+        if not org:
+            # Create a minimal organization entry if it doesn't exist yet
+            # (This happens if user is still on first tab)
+            logger.info(f"ℹ️ Organization not found - creating minimal entry for tab state")
+            result = await collection.insert_one({
+                "email": email,
+                "domain_id": domain_id,
+                "setup_completed_tabs": completed_tabs,
+                "setup_skipped_tabs": skipped_tabs,
+                "created_at": datetime.utcnow(),
+                "updated_at": datetime.utcnow(),
+                "organization_name": "",  # Will be filled later
+            })
+            logger.info(f"✅ Created new organization entry with tab state: {result.inserted_id}")
+        else:
+            # Update existing organization
+            await collection.update_one(
+                {"_id": org["_id"]},
+                {
+                    "$set": {
+                        "setup_completed_tabs": completed_tabs,
+                        "setup_skipped_tabs": skipped_tabs,
+                        "updated_at": datetime.utcnow()
+                    }
+                }
+            )
+            logger.info(f"✅ Updated tab state for existing organization: {org['_id']}")
+        
+        logger.info("="*60)
+        logger.info(f"✅ TAB STATE SAVED SUCCESSFULLY")
+        logger.info(f"  📧 Email: {email}")
+        logger.info(f"  🔑 Domain: {domain_id}")
+        logger.info(f"  ✅ Completed tabs: {len(completed_tabs)}")
+        logger.info(f"  ⏭️ Skipped tabs: {len(skipped_tabs)}")
+        logger.info("="*60)
+        
+        return {
+            "status": "success",
+            "message": "Tab state saved successfully",
+            "email": email,
+            "domain_id": domain_id,
+            "completed_tabs": completed_tabs,
+            "skipped_tabs": skipped_tabs
+        }
+        
+    except Exception as e:
+        logger.error("="*60)
+        logger.error(f"❌ TAB STATE SAVE FAILED")
+        logger.error(f"  Error: {str(e)}")
+        logger.error(f"  Type: {type(e).__name__}")
+        logger.error("="*60)
+        raise HTTPException(status_code=500, detail=f"Failed to save tab state: {str(e)}")
+
+
+@router.delete("/tab-state")
+async def reset_tab_state(
+    email: str = Query(..., description="User email"),
+    domain_id: str = Query(..., description="Domain ID")
+):
+    """
+    Reset tab navigation state to initial state.
+    Useful when user wants to start over or when organization is deleted.
+    """
+    logger.info(f"🔄 Resetting tab state for email: {email}, domain: {domain_id}")
+    
+    try:
+        collection = get_organization_collection()
+        
+        result = await collection.update_one(
+            {
+                "email": email,
+                "domain_id": domain_id
+            },
+            {
+                "$set": {
+                    "setup_completed_tabs": [],
+                    "setup_skipped_tabs": [],
+                    "updated_at": datetime.utcnow()
+                }
+            }
+        )
+        
+        if result.matched_count == 0:
+            logger.warning(f"⚠️ No organization found to reset tab state")
+            return {
+                "status": "not_found",
+                "message": "No organization found with given email and domain_id"
+            }
+        
+        logger.info(f"✅ Tab state reset successfully")
+        
+        return {
+            "status": "success",
+            "message": "Tab state reset successfully",
+            "email": email,
+            "domain_id": domain_id
+        }
+        
+    except Exception as e:
+        logger.error(f"❌ Error resetting tab state: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to reset tab state: {str(e)}")
+
+# ============================
 # NEW: Test endpoints for debugging
 # ============================
 @router.get("/test-s3-config")
@@ -364,42 +565,6 @@ async def get_all_defaults():
     designations = ["CEO", "COO", "CFO", "CTO", "HR", "Admin", "Manager"]
 
     industries = [
-        "Information Technology", "Software Development", "SaaS (Software as a Service)", "Cloud Computing",
-        "PaaS (Platform as a Service)", "IaaS (Infrastructure as a Service)", "IT Consulting & Services",
-        "Managed IT Services", "System Integration", "Artificial Intelligence / Machine Learning",
-        "Data Analytics / Big Data", "Cybersecurity & Information Security", "DevOps & Cloud Infrastructure",
-        "Quality Assurance / Software Testing", "IT Infrastructure & Networking", "Database Management & Services",
-        "Enterprise Software (ERP / CRM / HRM)", "Blockchain & Cryptocurrency", "Internet of Things (IoT)",
-        "Augmented Reality (AR) / Virtual Reality (VR)", "Robotics & Industrial Automation", "Gaming & Interactive Media",
-        "Mobile Application Development", "Web Development & Digital Services", "Business Process Outsourcing (BPO)",
-        "Knowledge Process Outsourcing (KPO)", "IT Enabled Services (ITES)", "Technical Support Services",
-        "Customer Service / Call Center", "Consulting Services", "Management Consulting", "Human Resources & Recruitment",
-        "Accounting & Auditing", "Legal Services", "Marketing & Advertising", "Public Relations", "Market Research",
-        "Banking & Financial Services", "Investment Banking", "Insurance", "Fintech", "Asset Management",
-        "Private Equity / Venture Capital", "Accounting Services", "Payment Processing", "Manufacturing",
-        "Automotive Manufacturing", "Electronics Manufacturing", "Aerospace & Defense", "Chemical Manufacturing",
-        "Food & Beverage Manufacturing", "Textile & Apparel Manufacturing", "Pharmaceutical Manufacturing",
-        "Industrial Equipment & Machinery", "Construction Materials", "Retail", "E-commerce",
-        "FMCG (Fast Moving Consumer Goods)", "Wholesale & Distribution", "Consumer Electronics", "Fashion & Apparel",
-        "Jewelry & Luxury Goods", "Furniture & Home Decor", "Sporting Goods", "Healthcare Services",
-        "Hospitals & Medical Centers", "Pharmaceuticals", "Biotechnology", "Medical Devices",
-        "Diagnostics & Laboratory Services", "Telemedicine / Digital Health", "Health Insurance", "Veterinary Services",
-        "Education", "Higher Education / Universities", "K-12 Education", "E-learning / EdTech",
-        "Professional Training & Coaching", "Corporate Training", "Language Schools", "Real Estate",
-        "Real Estate Development", "Property Management", "Construction", "Architecture & Design",
-        "Civil Engineering", "Interior Design", "Energy & Utilities", "Oil & Gas", "Renewable Energy",
-        "Solar Energy", "Wind Energy", "Mining & Metals", "Environmental Services", "Waste Management & Recycling",
-        "Transportation & Logistics", "Shipping & Freight", "Airlines & Aviation", "Railway", "Courier & Delivery Services",
-        "Warehousing & Storage", "Supply Chain Management", "Hospitality", "Hotels & Resorts", "Restaurants & Food Services",
-        "Travel & Tourism", "Event Management", "Catering Services", "Telecommunications", "Media & Entertainment",
-        "Broadcasting (TV / Radio)", "Film & Video Production", "Music & Audio Production", "Publishing",
-        "Printing & Packaging", "Social Media & Content Creation", "Influencer Marketing", "Agriculture",
-        "Agribusiness", "Food Processing", "Dairy Products", "Fisheries & Aquaculture", "Forestry & Logging",
-        "Government / Public Sector", "Defense & Military", "Non-Profit Organization (NGO)", "Charitable Organization",
-        "International Development", "Political Organization", "Security Services", "Facility Management",
-        "Cleaning Services", "Personal Services", "Beauty & Wellness", "Fitness & Sports", "Photography & Videography",
-        "Translation & Localization", "Cannabis Industry", "Space Technology", "Nanotechnology", "Quantum Computing",
-        "3D Printing / Additive Manufacturing", "Other"
     ]
 
     return {

@@ -1,3 +1,4 @@
+#C:\Users\PC User\Downloads\HRMS-Backend-final\HRMS-API-main\signup\models.py
 from pydantic import BaseModel, EmailStr, Field, validator
 from datetime import datetime
 from typing import Optional

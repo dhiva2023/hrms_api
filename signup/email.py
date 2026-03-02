@@ -1,4 +1,4 @@
-# email.py
+# C:\Users\PC User\Downloads\HRMS-Backend-final\HRMS-API-main\signup\email.py
 from fastapi_mail import FastMail, MessageSchema, ConnectionConfig
 from config import Config
 import logging
