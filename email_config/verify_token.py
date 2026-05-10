@@ -1,7 +1,8 @@
 # email_config/verify_token.py
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
-from .settings import settings
+from envconfig.settings import get_settings
 
+settings = get_settings()
 SECRET_KEY = settings.FERNET_KEY
 SALT = "email-verification"
 

@@ -2,13 +2,16 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, jwt
 from datetime import datetime, timedelta
-from config import Config   
+from config import Config
+from envconfig.settings import get_settings
+
+settings = get_settings()
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="login")
 
-SECRET_KEY = Config.JWT_SECRET                  
-ALGORITHM = Config.JWT_ALGORITHM 
-ACCESS_TOKEN_EXPIRE_MINUTES = Config.JWT_ACCESS_TOKEN_EXPIRE_MINUTES
+SECRET_KEY = settings.JWT_SECRET                  
+ALGORITHM = settings.JWT_ALGORITHM 
+ACCESS_TOKEN_EXPIRE_MINUTES = settings.JWT_ACCESS_EXPIRE_MIN_MINUTES
 
 def create_access_token(data: dict, expires_delta: timedelta | None = None):
     to_encode = data.copy()
@@ -25,9 +28,10 @@ async def get_current_user(token: str = Depends(oauth2_scheme)):
     )
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        username: str = payload.get("sub")
-        if username is None:
+        email: str = payload.get("sub")
+        domain_id: str = payload.get("domain_id")
+        if email is None:
             raise credentials_exception
     except JWTError:
         raise credentials_exception
-    return {"username": username}
+    return {"email": email, "domain_id": domain_id}

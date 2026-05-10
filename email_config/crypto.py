@@ -1,5 +1,7 @@
 from cryptography.fernet import Fernet
-from .settings import settings
+from envconfig.settings import get_settings
+
+settings = get_settings()
 
 f = Fernet(settings.FERNET_KEY)
 

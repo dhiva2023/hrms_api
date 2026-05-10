@@ -1,18 +1,55 @@
 #C:\Users\PC User\Downloads\HRMS-Backend-final\HRMS-API-main\dashboard\routes.py
 # dashboard/routes.py
 # dashboard/routes.py
-from fastapi import APIRouter, Request, HTTPException
+from bson import ObjectId
+from fastapi import APIRouter, Depends, Request, HTTPException
 from datetime import datetime, timedelta
 from .utils import get_tenant_db_from_request
+from envconfig.settings import get_settings
+from motor.motor_asyncio import AsyncIOMotorClient
+from globalmodels import UserModel
+
+settings = get_settings()
+
+MONGO_URI = settings.MONGO_URI
+DB_NAME = "test_db"
+_mongo_client = AsyncIOMotorClient(MONGO_URI)
+client = AsyncIOMotorClient(MONGO_URI)
 
 router = APIRouter()
 
+def serialize_mongo(data):
+    if isinstance(data, list):
+        return [serialize_mongo(item) for item in data]
 
-def auth(request: Request):
+    if isinstance(data, dict):
+        new_data = {}
+        for key, value in data.items():
+            if key == "_id":
+                new_data["id"] = str(value)
+            else:
+                new_data[key] = serialize_mongo(value)
+        return new_data
+        
+    if isinstance(data, ObjectId):
+        return str(data)
+
+    if isinstance(data, datetime):
+        return data.isoformat()
+
+    return data
+
+
+async def get_tenant_db(request: Request):
+    db = _mongo_client[request.state.tenant]
+    return db
+
+async def auth(request: Request):
     try:
-        return get_tenant_db_from_request(
+        domain_id, email = await get_tenant_db_from_request(
             request.headers.get("Authorization", "")
         )
+        return domain_id, email
     except Exception as e:
         raise HTTPException(status_code=401, detail=str(e))
 
@@ -87,41 +124,14 @@ def get_stats(request: Request):
 # 👤 GET /hrmsapi/dashboard/user/profile
 # ─────────────────────────────────────────────────────────────────
 @router.get("/user/profile")
-def get_profile(request: Request):
+async def get_profile(request: Request, db=Depends(get_tenant_db)):
     try:
-        user, db = auth(request)
-        emp = db["employees"].find_one({"_id": user["user_id"]})
+        domain_id, email = await auth(request)
+        users = await db["employees"].find_one({"official_email": email, "is_active": True})
+        serialized_user = serialize_mongo(users)
 
-        if not emp:
-            raise HTTPException(status_code=404, detail="Profile not found")
-
-        manager_name = None
-        if emp.get("reporting_manager"):
-            mgr = db["employees"].find_one(
-                {"_id": emp["reporting_manager"]},
-                {"firstName": 1, "lastName": 1}
-            )
-            if mgr:
-                manager_name = f"{mgr.get('firstName', '')} {mgr.get('lastName', '')}".strip()
-
-        return {
-            "success": True,
-            "data": {
-                "id": str(emp["_id"]),
-                "name": f"{emp.get('firstName', '')} {emp.get('lastName', '')}".strip(),
-                "role": emp.get("designation", "Employee"),
-                "employee_id": emp.get("employeeId", str(emp["_id"])),
-                "department": emp.get("department", ""),
-                "avatar": emp.get("avatar", None),
-                "email": emp.get("email", ""),
-                "reporting_manager": manager_name,
-                "join_date": emp["joiningDate"].isoformat() if emp.get("joiningDate") else None,
-                "employment_type": emp.get("employmentType", "full-time"),
-                "location": emp.get("location", emp.get("officeLocation", ""))
-            }
-        }
-    except HTTPException:
-        raise
+        return UserModel(**serialized_user)
+    
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Profile error: {str(e)}")
 
@@ -234,7 +244,7 @@ def get_attendance_calendar(request: Request, month: str = None):
             elif is_weekend:
                 status = "weekend"
             elif date_str in record_map:
-                status = record_map[date_str]["status"]
+                status = record_map[date_str]["status"] 
             else:
                 status = "absent"
 

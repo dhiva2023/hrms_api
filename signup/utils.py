@@ -1,8 +1,8 @@
 #C:\Users\PC User\Downloads\HRMS-Backend-final\HRMS-API-main\signup\utils.py
-import os
 import re
 import secrets
 import string
+import traceback
 import urllib.parse
 import secrets
 from datetime import datetime, timedelta
@@ -16,20 +16,19 @@ import smtplib
 import pycountry
 import phonenumbers
 from fastapi import HTTPException
+from envconfig.settings import get_settings
 
+settings = get_settings()
 # ---------- Configuration ----------
-MONGO_URI = os.getenv(
-    "MONGO_URI",
-    "mongodb+srv://admin:3Kdp4Vb85XUqKB4w@cluster0.wlpvoho.mongodb.net/"
-)
-DB_NAME = os.getenv("DB_NAME", "test_db")
+MONGO_URI = settings.MONGO_URI
+DB_NAME = "test_db"
 
-JWT_SECRET = os.getenv("JWT_SECRET", "changeme")
-JWT_ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
-JWT_ACCESS_EXPIRE_MIN_MINUTES = int(os.getenv("JWT_ACCESS_EXPIRE_MIN_MINUTES", "60"))
+JWT_SECRET = settings.JWT_SECRET
+JWT_ALGORITHM = settings.JWT_ALGORITHM
+JWT_ACCESS_EXPIRE_MIN_MINUTES = settings.JWT_ACCESS_EXPIRE_MIN_MINUTES
 
-FRONTEND_BASE = os.getenv("FRONTEND_BASE_URL", "http://localhost:3000")
-BACKEND_BASE = os.getenv("BACKEND_BASE_URL", "http://192.168.1.119:7000")
+FRONTEND_BASE = settings.FRONTEND_BASE_URL
+BACKEND_BASE =  settings.BACKEND_BASE_URL
 
 # ---------- Mongo helpers ----------
 _client: Optional[AsyncIOMotorClient] = None
@@ -95,10 +94,10 @@ def create_access_token(data: dict, expires_minutes: int = JWT_ACCESS_EXPIRE_MIN
 
 # ---------- Email helper ----------
 def send_notification(email: str, subject: str, html: str):
-    sender_email = os.getenv("SENDER_EMAIL")
-    sender_password = os.getenv("SENDER_PASSWORD")
-    smtp_server = os.getenv("SMTP_SERVER")
-    smtp_port = int(os.getenv("SMTP_PORT") or 465)
+    sender_email = settings.SENDER_EMAIL
+    sender_password = settings.SENDER_PASSWORD
+    smtp_server = settings.SMTP_SERVER
+    smtp_port = settings.SMTP_PORT
 
     if not sender_email or not sender_password or not smtp_server:
         # Fallback: log to console (useful in dev)
@@ -121,7 +120,8 @@ def send_notification(email: str, subject: str, html: str):
         server.quit()
         print(f"✅ Verification email sent to {email}")
     except Exception as e:
-        print(f"❌ Email sending failed: {str(e)}")
+        print("❌ Email sending failed:")
+        traceback.print_exc()
 
 def send_verification_email(email: str, name: str, code: str):
     """Send 6-digit verification code via email with auto-fill link"""
@@ -132,6 +132,7 @@ def send_verification_email(email: str, name: str, code: str):
     # Create auto-verify link to backend endpoint
     safe_email = urllib.parse.quote(email)
     auto_verify_link = f"{backend_url}/hrmsapi/trial/auto-verify-email?email={safe_email}&code={code}"
+    print(f"🔗 Auto-verify link generated: {auto_verify_link}")
     
     # Create verification page link for manual entry
     verify_page_link = f"{frontend_url}/verify-code?email={safe_email}&code={code}"
@@ -243,3 +244,6 @@ async def cleanup_expired_verifications():
 
 # Initialize country codes
 COUNTRY_CODES = generate_country_codes()
+
+def test_users_collection() -> AsyncIOMotorCollection:
+    return get_db()["test_users"]

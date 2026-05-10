@@ -2,25 +2,52 @@
 """
 Self-Service API Routes for HRMS
 """
-
-from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException, Query
+from fastapi import APIRouter, Depends, Request, UploadFile, File, Form, HTTPException, Query
 from typing import Optional, List
 from datetime import datetime
 from . import utils
 from auth import get_current_user  # Adjust import path as needed
 from pydantic import BaseModel, Field
+from envconfig.settings import get_settings
+from motor.motor_asyncio import AsyncIOMotorClient
+from globalmodels import APIResponse
 
-router = APIRouter(prefix="/hrmsapi/selfservice", tags=["Self Service"])
+settings = get_settings()
+
+MONGO_URI = settings.MONGO_URI
+DB_NAME = "test_db"
+_mongo_client = AsyncIOMotorClient(MONGO_URI)
+client = AsyncIOMotorClient(MONGO_URI)
+
+router = APIRouter()
 
 # ─────────────────────────────────────────
 # Pydantic Models
 # ─────────────────────────────────────────
+class EmergencyContact(BaseModel):
+    number: str
+    person: str
+    relation: str
+    isPrioritized: Optional[bool] = False
+
+class ReportingManager(BaseModel):
+    employee_id: str
+    first_name: str
+    last_name: str
+    official_email: str
+    role: str
 
 class ProfileUpdateRequest(BaseModel):
     personal_mobile: Optional[str] = None
     personal_email: Optional[str] = None
-    emergency_contact: Optional[str] = None
-    personal_info: Optional[dict] = None
+    emergency_contacts: Optional[List[EmergencyContact]] = None
+    present_address: Optional[str] = None
+    permanent_address: Optional[str] = None
+    pan: Optional[str] = None
+    aadhaar: Optional[str] = None
+    uan: Optional[str] = None
+    passport: Optional[str] = None
+    reporting_manager: Optional[ReportingManager] = None
 
 class EducationCreateRequest(BaseModel):
     institution_name: str
@@ -37,6 +64,7 @@ class EducationUpdateRequest(BaseModel):
     start_year: Optional[str] = None
     end_year: Optional[str] = None
     grade: Optional[str] = None
+    is_verified: Optional[bool] = False
 
 class ExperienceCreateRequest(BaseModel):
     company_name: str
@@ -82,6 +110,10 @@ class FamilyUpdateRequest(BaseModel):
     is_nomination_eligible: Optional[bool] = None
     nomination_percentage: Optional[int] = None
 
+async def get_tenant_db(request: Request):
+    db = _mongo_client[request.state.tenant]
+    return db
+
 # ─────────────────────────────────────────
 # PROFILE
 # ─────────────────────────────────────────
@@ -92,19 +124,23 @@ async def get_profile(current_user=Depends(get_current_user)):
     profile = await utils.get_employee_profile(current_user)
     return {"success": True, "data": profile}
 
-@router.put("/profile/update")
+@router.put("/update-profile")
 async def update_profile(
     payload: ProfileUpdateRequest,
     current_user=Depends(get_current_user),
+    db=Depends(get_tenant_db)
 ):
     """Update employee profile"""
-    updated = await utils.update_employee_profile(current_user, payload.dict(exclude_unset=True))
-    return {"success": True, "data": updated}
+    updated = await utils.update_employee_profile(current_user, payload.dict(exclude_unset=True), db)
+    return APIResponse(
+        success=True,
+        message="Profile updated successfully",
+        data=updated
+    )
 
 # ─────────────────────────────────────────
 # AVATAR
 # ─────────────────────────────────────────
-
 @router.post("/profile/avatar")
 async def upload_avatar(
     avatar: UploadFile = File(...),
@@ -142,6 +178,10 @@ async def upload_document(
     doc = await utils.upload_document(current_user, name, category, file, expiry_date)
     return {"success": True, "data": doc}
 
+# Note: Document update would need a separate PATCH endpoint if required
+# @router.patch("/documents/{document_id}")
+# async def update_document(...):
+
 @router.get("/documents/download/{document_id}")
 async def download_document(document_id: str, current_user=Depends(get_current_user)):
     """Download a document"""
@@ -157,33 +197,48 @@ async def get_education(current_user=Depends(get_current_user)):
     data = await utils.get_education(current_user)
     return {"success": True, "data": data}
 
-@router.post("/education/add")
+@router.post("/add-education")
 async def add_education(
     payload: EducationCreateRequest,
     current_user=Depends(get_current_user),
+    db=Depends(get_tenant_db)
 ):
     """Add education record"""
-    edu = await utils.add_education(current_user, payload.dict())
-    return {"success": True, "data": edu}
+    edu = await utils.add_education(current_user, payload.dict(), db)
+    
+    return APIResponse(
+        success=True,
+        message="Education added successfully",
+        data=edu
+    )
 
-@router.put("/education/{education_id}")
+@router.put("/update-education/{education_id}")
 async def update_education(
     education_id: str,
     payload: EducationUpdateRequest,
     current_user=Depends(get_current_user),
+    db=Depends(get_tenant_db)
 ):
     """Update education record"""
-    edu = await utils.update_education(current_user, education_id, payload.dict(exclude_unset=True))
-    return {"success": True, "data": edu}
+    edu = await utils.update_education(current_user, education_id, payload.dict(exclude_unset=True), db)
+    return APIResponse(
+        success=True,
+        message="Education updated successfully",
+        data=edu
+    )
 
-@router.delete("/education/{education_id}")
+@router.delete("/delete-education/{education_id}")
 async def delete_education(
     education_id: str,
     current_user=Depends(get_current_user),
+    db=Depends(get_tenant_db)
 ):
     """Delete education record"""
-    await utils.delete_education(current_user, education_id)
-    return {"success": True}
+    await utils.delete_education(current_user, education_id, db)
+    return APIResponse(
+        success=True,
+        message="Education record deleted successfully"
+    )
 
 # ─────────────────────────────────────────
 # EXPERIENCE
@@ -195,33 +250,47 @@ async def get_experience(current_user=Depends(get_current_user)):
     data = await utils.get_experience(current_user)
     return {"success": True, "data": data}
 
-@router.post("/experience/add")
+@router.post("/add-experience")
 async def add_experience(
     payload: ExperienceCreateRequest,
     current_user=Depends(get_current_user),
+    db=Depends(get_tenant_db)
 ):
     """Add work experience"""
-    exp = await utils.add_experience(current_user, payload.dict())
-    return {"success": True, "data": exp}
+    exp = await utils.add_experience(current_user, payload.dict(), db)
+    return APIResponse(
+        success=True,
+        message="Experience added successfully",
+        data=exp
+    )
 
-@router.put("/experience/{experience_id}")
+@router.patch("/update-experience/{experience_id}")
 async def update_experience(
     experience_id: str,
     payload: ExperienceUpdateRequest,
     current_user=Depends(get_current_user),
+    db=Depends(get_tenant_db)
 ):
     """Update work experience"""
-    exp = await utils.update_experience(current_user, experience_id, payload.dict(exclude_unset=True))
-    return {"success": True, "data": exp}
+    exp = await utils.update_experience(current_user, experience_id, payload.dict(exclude_unset=True), db)
+    return APIResponse(
+        success=True,
+        message="Experience updated successfully",
+        data=exp
+    )
 
-@router.delete("/experience/{experience_id}")
+@router.delete("/delete-experience/{experience_id}")
 async def delete_experience(
     experience_id: str,
     current_user=Depends(get_current_user),
+    db=Depends(get_tenant_db)
 ):
     """Delete work experience"""
-    await utils.delete_experience(current_user, experience_id)
-    return {"success": True}
+    await utils.delete_experience(current_user, experience_id, db)
+    return APIResponse(
+        success=True,
+        message="Experience deleted successfully"
+    )
 
 # ─────────────────────────────────────────
 # FAMILY
@@ -233,33 +302,48 @@ async def get_family(current_user=Depends(get_current_user)):
     data = await utils.get_family_details(current_user)
     return {"success": True, "data": data}
 
-@router.post("/family/member")
+@router.post("/family/member-add")
 async def add_family_member(
     payload: FamilyCreateRequest,
     current_user=Depends(get_current_user),
+    db=Depends(get_tenant_db)
 ):
     """Add family member"""
-    member = await utils.add_family_member(current_user, payload.dict())
-    return {"success": True, "data": member}
+    member = await utils.add_family_member(current_user, payload.dict(), db)
+    return APIResponse(
+        success=True,
+        message="Family member added successfully",
+        data=member
+    )
 
-@router.put("/family/member/{member_id}")
+@router.patch("/family/member-update/{member_id}")
 async def update_family_member(
     member_id: str,
     payload: FamilyUpdateRequest,
     current_user=Depends(get_current_user),
+    db=Depends(get_tenant_db)
 ):
     """Update family member"""
-    member = await utils.update_family_member(current_user, member_id, payload.dict(exclude_unset=True))
-    return {"success": True, "data": member}
+    member = await utils.update_family_member(current_user, member_id, payload.dict(exclude_unset=True), db)
+    return APIResponse(
+        success=True,
+        message="Family member updated successfully",
+        data=member
+    )
 
-@router.delete("/family/member/{member_id}")
+@router.delete("/family/member-delete/{member_id}")
 async def delete_family_member(
     member_id: str,
     current_user=Depends(get_current_user),
+    db=Depends(get_tenant_db)
 ):
     """Delete family member"""
-    await utils.delete_family_member(current_user, member_id)
-    return {"success": True}
+    res = await utils.delete_family_member(current_user, member_id, db)
+    return APIResponse(
+        success=True,
+        message="Family member deleted successfully",
+        data=res
+    )
 
 # ─────────────────────────────────────────
 # REPORTING MANAGER
@@ -302,3 +386,32 @@ async def get_file(file_id: str, current_user=Depends(get_current_user)):
         )
     except:
         raise HTTPException(status_code=404, detail="File not found")
+
+# ─────────────────────────────────────────
+# ADDITIONAL UTILITY ENDPOINTS (if needed)
+# ─────────────────────────────────────────
+
+@router.get("/health")
+async def health_check():
+    """Health check endpoint"""
+    return {"success": True, "data": {"status": "healthy", "timestamp": datetime.now().isoformat()}}
+
+@router.get("/summary")
+async def get_profile_summary(current_user=Depends(get_current_user)):
+    """Get profile summary with key information"""
+    # This would be a lightweight version of profile data
+    profile = await utils.get_employee_profile(current_user)
+    
+    # Extract only key information
+    summary = {
+        "employee_id": profile.get("employee_id"),
+        "name": profile.get("name"),
+        "designation": profile.get("designation"),
+        "department": profile.get("department"),
+        "email": profile.get("official_email"),
+        "mobile": profile.get("personal_mobile"),
+        "avatar_url": profile.get("avatar_url"),
+        "reporting_manager": profile.get("reporting_manager_name")
+    }
+    
+    return {"success": True, "data": summary}

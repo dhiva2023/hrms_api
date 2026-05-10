@@ -1,16 +1,13 @@
 # utils.py
+import os
 from pymongo import MongoClient
 from pymongo.errors import ConnectionFailure
-from dotenv import load_dotenv
-import os
+from envconfig.settings import get_settings
 
-load_dotenv()
+settings = get_settings()
 
-MONGO_URI =  os.getenv(
-    "MONGO_URI",
-    "mongodb+srv://admin:3Kdp4Vb85XUqKB4w@cluster0.wlpvoho.mongodb.net/"
-)
-DB_NAME = os.getenv("DB_NAME", "test_db")
+MONGO_URI = settings.MONGO_URI
+DB_NAME = "test_db"
 
 def get_contact_collection():
     """Return MongoDB collection for Contact Sales"""
@@ -22,4 +19,3 @@ def get_contact_collection():
         return db["hrms_db"]
     except ConnectionFailure as e:
         raise Exception(f"Failed to connect to MongoDB: {str(e)}")
-    

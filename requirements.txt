@@ -4,3 +4,4 @@ motor
 pydantic[email]
 pycountry
 phonenumbers
+sqlalchemy

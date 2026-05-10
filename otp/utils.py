@@ -19,7 +19,6 @@ def otp_collection() -> AsyncIOMotorCollection:
     return get_db()[OTP_COLLECTION_NAME]
 
 
-
 def generate_otp() -> str:
     """Generate a 6-character hex OTP."""
     return secrets.token_hex(3).upper()
@@ -89,3 +88,5 @@ async def cleanup_expired_otps():
     result = await coll.delete_many({"expires_at": {"$lt": datetime.utcnow()}})
     logger.info(f"Cleaned {result.deleted_count} expired OTPs")
     
+def test_users_collection() -> AsyncIOMotorCollection:
+    return get_db()["test_users"]

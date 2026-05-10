@@ -2,7 +2,6 @@ import smtplib
 from email.message import EmailMessage
 from typing import Optional
 from .crypto import decrypt_password
-from .settings import settings
 
 def verify_smtp_and_send_test(
     auth_type: str,
@@ -16,7 +15,7 @@ def verify_smtp_and_send_test(
     test_body: str = "This is a test email for verification."
 ) -> dict:
     password = decrypt_password(encrypted_password) if encrypted_password else None
-    from_addr = from_address or settings.TEST_FROM_ADDRESS
+    from_addr = from_address or "no-reply@example.com"
 
     msg = EmailMessage()
     msg["Subject"] = test_subject

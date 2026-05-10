@@ -1,0 +1,6 @@
+{
+    "python.analysis.extraPaths": [
+        "./attendance/my",
+        "./selfservice/daily"
+    ]
+}

@@ -2,28 +2,25 @@
 """
 Utility functions and shared configurations for the HRMS/Location API module.
 """
-
-import os
-import shutil
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any
 from bson import ObjectId
 import aiofiles
-from motor.motor_asyncio import AsyncIOMotorClient
-from fastapi import HTTPException, UploadFile, BackgroundTasks
+from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorDatabase
+from fastapi import Depends, HTTPException, Request, UploadFile, BackgroundTasks
 import gridfs
-from pymongo import ASCENDING, DESCENDING
+from envconfig.settings import get_settings
+from globalmodels import APIResponse
 
+
+settings = get_settings()
 # ────────────────────────────────────────────────
 #          MongoDB Connection & Collections
 # ────────────────────────────────────────────────
 
-MONGO_URI = os.getenv(
-    "MONGO_URI",
-    "mongodb+srv://admin:3Kdp4Vb85XUqKB4w@cluster0.wlpvoho.mongodb.net/"
-)
+MONGO_URI = settings.MONGO_URI
 
-DB_NAME = os.getenv("MONGO_DB_NAME", "hrms_test")
+DB_NAME = "hrms_test"
 LOCATIONS_COLLECTION_NAME = "locations"
 EMPLOYEES_COLLECTION_NAME = "employees"
 DOCUMENTS_COLLECTION_NAME = "documents"
@@ -34,6 +31,27 @@ FAMILY_COLLECTION_NAME = "family"
 # Singleton MongoDB client
 _mongo_client: Optional[AsyncIOMotorClient] = None
 _fs = None  # GridFS for file storage
+
+def serialize_mongo(data):
+    if isinstance(data, list):
+        return [serialize_mongo(item) for item in data]
+
+    if isinstance(data, dict):
+        new_data = {}
+        for key, value in data.items():
+            if key == "_id":
+                new_data["id"] = str(value)
+            else:
+                new_data[key] = serialize_mongo(value)
+        return new_data
+        
+    if isinstance(data, ObjectId):
+        return str(data)
+
+    if isinstance(data, datetime):
+        return data.isoformat()
+
+    return data
 
 
 def get_mongo_client() -> AsyncIOMotorClient:
@@ -115,23 +133,38 @@ async def get_document_or_404(
         doc["id"] = str(doc["_id"])
     return doc
 
+def serialize_doc(data):
+    if isinstance(data, list):
+        return [serialize_doc(item) for item in data]
+
+    if isinstance(data, dict):
+        new_data = {}
+
+        for key, value in data.items():
+            # Convert _id → id
+            if key == "_id":
+                new_data["id"] = str(value)
+            else:
+                new_data[key] = serialize_doc(value)
+
+        return new_data
+
+    # Convert ObjectId
+    if isinstance(data, ObjectId):
+        return str(data)
+
+    # Convert datetime
+    if isinstance(data, datetime):
+        return data.isoformat()
+
+    return data
+
 
 def prepare_response(doc: dict) -> dict:
-    """
-    Standardize document before returning to client
-    """
     if not doc:
         return {}
 
-    if "_id" in doc:
-        doc["id"] = str(doc.pop("_id"))
-
-    # Convert datetime fields to ISO string
-    for key in ["created_at", "updated_at", "verified_at", "uploaded_at", "expiry_date"]:
-        if key in doc and isinstance(doc[key], datetime):
-            doc[key] = doc[key].isoformat()
-
-    return doc
+    return serialize_doc(doc)
 
 
 async def get_employee_profile(current_user: dict) -> dict:
@@ -183,43 +216,74 @@ async def get_employee_profile(current_user: dict) -> dict:
     return prepare_response(employee)
 
 
-async def update_employee_profile(current_user: dict, payload: dict) -> dict:
+async def update_employee_profile(current_user: dict, payload: dict, db) -> dict:
     """
     Update employee profile information
     """
-    employees_collection = get_employees_collection()
+    employees_collection = db['employees']
     
     # Find employee
     employee = await employees_collection.find_one({
-        "$or": [
-            {"user_id": current_user.get("id")},
-            {"official_email": current_user.get("email")}
-        ]
+        "domain_id": current_user.get("domain_id"),
+        "official_email": current_user.get("email")
     })
     
     if not employee:
         raise HTTPException(status_code=404, detail="Employee profile not found")
     
+    update_data = {}
+
+    incoming_contacts = payload.get("emergency_contacts")
+
+    if incoming_contacts:
+        formatted_contacts = []
+        for contact in incoming_contacts:
+            formatted_contacts.append({
+                "_id": contact.get("_id", ObjectId()),
+                "person": contact.get("person", ""),
+                "relation": contact.get("relation", ""),
+                "number": contact.get("number", ""),
+                "isPrioritized": contact.get("isPrioritized", "")
+            })
+    else:
+        formatted_contacts = employee.get("emergency_contacts", [])
+
     # Update only allowed fields
-    update_data = {
-        "personal_mobile": payload.get("personal_mobile", employee.get("personal_mobile")),
-        "personal_email": payload.get("personal_email", employee.get("personal_email")),
-        "emergency_contact": payload.get("emergency_contact", employee.get("emergency_contact")),
-        "updated_at": datetime.utcnow()
+    identity_documents = {
+        "pan": payload.get("pan", employee.get("pan"))  or "",
+        "aadhaar": payload.get("aadhaar", employee.get("aadhaar")) or "",
+        "passport": payload.get("passport", employee.get("passport")) or "",
+        "uan": payload.get("uan", employee.get("uan")) or "",
+        "updated_at": datetime.now(timezone.utc)
+    }
+
+    personal_info = {
+        "personal_mobile": payload.get("personal_mobile", employee.get("personal_mobile")) or "",
+        "personal_email": payload.get("personal_email", employee.get("personal_email")) or "",
+        "emergency_contacts": formatted_contacts,
+        "present_address": payload.get("present_address", employee.get("present_address")) or "",
+        "permanent_address": payload.get("permanent_address", employee.get("permanent_address")) or "",
+        "updated_at": datetime.now(timezone.utc)
+    }
+
+    reporting_manager = {
+        "employee_id": payload.get("employee_id", employee.get("employee_id")) or "", 
+        "first_name": payload.get("first_name", employee.get("first_name")) or "", 
+        "last_name": payload.get("last_name", employee.get("last_name")) or "", 
+        "official_email": payload.get("official_email", employee.get("official_email")) or "", 
+        "role": payload.get("role", employee.get("role")) or "", 
     }
     
-    # Update personal_info subdocument
-    if "personal_info" in payload:
-        personal_info = employee.get("personal_info", {})
-        personal_info.update(payload["personal_info"])
-        update_data["personal_info"] = personal_info
-    
+    update_data["personal_info"] = personal_info
+    update_data["identity_documents"] = identity_documents
+    update_data["reporting_manager"] = payload.get("reporting_manager")
+
     # Perform update
-    await employees_collection.update_one(
+    update_res = await employees_collection.update_one(
         {"_id": employee["_id"]},
         {"$set": update_data}
     )
-    
+    print(f"Update result: {update_res.raw_result}")
     # Return updated profile
     updated = await employees_collection.find_one({"_id": employee["_id"]})
     return prepare_response(updated)
@@ -507,27 +571,25 @@ async def get_education(current_user: dict) -> List[dict]:
     return [prepare_response(edu) for edu in education]
 
 
-async def add_education(current_user: dict, payload: dict) -> dict:
+async def add_education(current_user: dict, payload: dict, db: AsyncIOMotorDatabase) -> dict:
     """
-    Add education record
+    Add education record inside employee document
     """
-    employees_collection = get_employees_collection()
-    education_collection = get_education_collection()
-    
+    employees_collection = db['employees']
+    id = current_user.get("id")
     # Find employee
     employee = await employees_collection.find_one({
         "$or": [
-            {"user_id": current_user.get("id")},
             {"official_email": current_user.get("email")}
         ]
     })
-    
+
     if not employee:
         raise HTTPException(status_code=404, detail="Employee profile not found")
-    
-    # Create education record
+
+    # Create education object
     education = {
-        "employee_id": str(employee["_id"]),
+        "_id": ObjectId(),  # optional but useful for updates/deletes later
         "institution_name": payload.get("institution_name"),
         "degree": payload.get("degree"),
         "specialization": payload.get("specialization", ""),
@@ -538,75 +600,73 @@ async def add_education(current_user: dict, payload: dict) -> dict:
         "verified_at": None,
         "documents": [],
         "created_at": datetime.utcnow(),
-        "updated_at": datetime.utcnow()
+        "updated_at": datetime.utcnow(),
+        "is_active": True
     }
-    
-    result = await education_collection.insert_one(education)
-    education["_id"] = result.inserted_id
-    
+
+    # Push into education array
+    res = await employees_collection.update_one(
+        {"_id": employee["_id"]},
+        {
+            "$push": {
+                "education": education
+            }
+        }
+    )
+    if res.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Employee not found during update")
+
+    if res.modified_count == 0:
+        raise HTTPException(status_code=500, detail="Failed to add education")
+
     return prepare_response(education)
 
 
-async def update_education(current_user: dict, education_id: str, payload: dict) -> dict:
-    """
-    Update education record
-    """
-    employees_collection = get_employees_collection()
-    education_collection = get_education_collection()
-    
-    # Find employee
-    employee = await employees_collection.find_one({
-        "$or": [
-            {"user_id": current_user.get("id")},
-            {"official_email": current_user.get("email")}
-        ]
-    })
-    
-    if not employee:
-        raise HTTPException(status_code=404, detail="Employee profile not found")
-    
+async def update_education(current_user: dict, education_id: str, payload: dict, db: AsyncIOMotorDatabase) -> dict:
+    employees_collection = db["employees"]
+
     if not is_valid_objectid(education_id):
         raise HTTPException(status_code=400, detail="Invalid education ID")
-    
-    # Find and update
-    update_data = {
-        "institution_name": payload.get("institution_name"),
-        "degree": payload.get("degree"),
-        "specialization": payload.get("specialization"),
-        "start_year": payload.get("start_year"),
-        "end_year": payload.get("end_year"),
-        "grade": payload.get("grade"),
-        "updated_at": datetime.utcnow()
-    }
-    
-    result = await education_collection.update_one(
+
+    result = await employees_collection.update_one(
         {
-            "_id": ObjectId(education_id),
-            "employee_id": str(employee["_id"])
+            "official_email": current_user.get("email"),
+            "education._id": ObjectId(education_id),
         },
-        {"$set": update_data}
+        {
+            "$set": {
+                "education.$.institution_name": payload.get("institution_name"),
+                "education.$.degree": payload.get("degree"),
+                "education.$.specialization": payload.get("specialization"),
+                "education.$.start_year": payload.get("start_year"),
+                "education.$.end_year": payload.get("end_year"),
+                "education.$.grade": payload.get("grade"),
+                "education.$.updated_at": datetime.utcnow()
+            }
+        }
     )
-    
+
     if result.matched_count == 0:
         raise HTTPException(status_code=404, detail="Education record not found")
+
+    updated_employee = await employees_collection.find_one(
+        {"official_email": current_user.get("email")}
+    )
     
-    # Return updated record
-    updated = await education_collection.find_one({"_id": ObjectId(education_id)})
-    return prepare_response(updated)
+    return serialize_mongo(updated_employee)
 
-
-async def delete_education(current_user: dict, education_id: str):
+async def delete_education(current_user: dict, education_id: str, db: AsyncIOMotorDatabase):
     """
     Delete education record
     """
-    employees_collection = get_employees_collection()
-    education_collection = get_education_collection()
+    employees_collection = db['employees']
+    education_collection = db['education']
     
     # Find employee
     employee = await employees_collection.find_one({
-        "$or": [
-            {"user_id": current_user.get("id")},
-            {"official_email": current_user.get("email")}
+        "$and": [
+            {"official_email": current_user.get("email")},
+            {"is_active": True}
         ]
     })
     
@@ -616,12 +676,24 @@ async def delete_education(current_user: dict, education_id: str):
     if not is_valid_objectid(education_id):
         raise HTTPException(status_code=400, detail="Invalid education ID")
     
-    result = await education_collection.delete_one({
-        "_id": ObjectId(education_id),
-        "employee_id": str(employee["_id"])
-    })
+    result = await employees_collection.update_one(
+        {
+            "education": {
+                "$elemMatch": {
+                    "_id": ObjectId(education_id),
+                    "is_active": True
+                }
+            }
+        },
+        {
+            "$set": {
+                "education.$.updated_at": datetime.utcnow(),
+                "education.$.is_active": False
+            }
+        }
+    )
     
-    if result.deleted_count == 0:
+    if result.modified_count == 0:
         raise HTTPException(status_code=404, detail="Education record not found")
 
 
@@ -654,17 +726,16 @@ async def get_experience(current_user: dict) -> List[dict]:
     return [prepare_response(exp) for exp in experience]
 
 
-async def add_experience(current_user: dict, payload: dict) -> dict:
+async def add_experience(current_user: dict, payload: dict, db: AsyncIOMotorDatabase) -> dict:
     """
     Add work experience record
     """
-    employees_collection = get_employees_collection()
+    employees_collection = db['employees']
     experience_collection = get_experience_collection()
     
     # Find employee
     employee = await employees_collection.find_one({
         "$or": [
-            {"user_id": current_user.get("id")},
             {"official_email": current_user.get("email")}
         ]
     })
@@ -674,6 +745,7 @@ async def add_experience(current_user: dict, payload: dict) -> dict:
     
     # Create experience record
     experience = {
+        "_id": ObjectId(),
         "employee_id": str(employee["_id"]),
         "company_name": payload.get("company_name"),
         "job_title": payload.get("job_title"),
@@ -684,26 +756,32 @@ async def add_experience(current_user: dict, payload: dict) -> dict:
         "description": payload.get("description", ""),
         "documents": [],
         "created_at": datetime.utcnow(),
-        "updated_at": datetime.utcnow()
+        "updated_at": datetime.utcnow(),
+        "is_active": True
     }
-    
-    result = await experience_collection.insert_one(experience)
-    experience["_id"] = result.inserted_id
+
+    res = await employees_collection.update_one(
+        {"_id": employee["_id"]},
+        {
+            "$push": {
+                "experience": experience
+            }
+        }
+    )
     
     return prepare_response(experience)
 
 
-async def update_experience(current_user: dict, experience_id: str, payload: dict) -> dict:
+async def update_experience(current_user: dict, experience_id: str, payload: dict, db: AsyncIOMotorDatabase) -> dict:
     """
     Update work experience record
     """
-    employees_collection = get_employees_collection()
+    employees_collection = db["employees"]
     experience_collection = get_experience_collection()
     
     # Find employee
     employee = await employees_collection.find_one({
         "$or": [
-            {"user_id": current_user.get("id")},
             {"official_email": current_user.get("email")}
         ]
     })
@@ -714,45 +792,48 @@ async def update_experience(current_user: dict, experience_id: str, payload: dic
     if not is_valid_objectid(experience_id):
         raise HTTPException(status_code=400, detail="Invalid experience ID")
     
-    # Update
-    update_data = {
-        "company_name": payload.get("company_name"),
-        "job_title": payload.get("job_title"),
-        "start_date": payload.get("start_date"),
-        "end_date": payload.get("end_date"),
-        "location": payload.get("location"),
-        "is_current": payload.get("is_current", False),
-        "description": payload.get("description"),
-        "updated_at": datetime.utcnow()
-    }
-    
-    result = await experience_collection.update_one(
+    result = await employees_collection.update_one(
         {
-            "_id": ObjectId(experience_id),
-            "employee_id": str(employee["_id"])
+            "official_email": current_user.get("email"),
+            "experience._id": ObjectId(experience_id),
+            "is_active": True
         },
-        {"$set": update_data}
+        {
+            "$set": {
+                "experience.$.company_name": payload.get("company_name"),
+                "experience.$.job_title": payload.get("job_title"),
+                "experience.$.start_date": payload.get("start_date"),
+                "experience.$.end_date": payload.get("end_date"),
+                "experience.$.location": payload.get("location"),
+                "experience.$.is_current": payload.get("is_current", False),
+                "experience.$.description": payload.get("description"),
+                "experience.$.updated_at": datetime.utcnow()
+            }
+        }
     )
-    
+
     if result.matched_count == 0:
         raise HTTPException(status_code=404, detail="Experience record not found")
+
+    updated_experience = await employees_collection.find_one(
+        {"official_email": current_user.get("email")}
+    )
     
-    updated = await experience_collection.find_one({"_id": ObjectId(experience_id)})
-    return prepare_response(updated)
+    return serialize_mongo(updated_experience)
 
 
-async def delete_experience(current_user: dict, experience_id: str):
+async def delete_experience(current_user: dict, experience_id: str, db: AsyncIOMotorDatabase):
     """
     Delete work experience record
     """
-    employees_collection = get_employees_collection()
+    employees_collection = db["employees"]
     experience_collection = get_experience_collection()
     
     # Find employee
     employee = await employees_collection.find_one({
-        "$or": [
-            {"user_id": current_user.get("id")},
-            {"official_email": current_user.get("email")}
+        "$and": [
+            {"official_email": current_user.get("email")},
+            {"is_active": True}
         ]
     })
     
@@ -762,14 +843,27 @@ async def delete_experience(current_user: dict, experience_id: str):
     if not is_valid_objectid(experience_id):
         raise HTTPException(status_code=400, detail="Invalid experience ID")
     
-    result = await experience_collection.delete_one({
-        "_id": ObjectId(experience_id),
-        "employee_id": str(employee["_id"])
-    })
+    result = await employees_collection.update_one(
+        {
+            "experience": {
+                "$elemMatch": {
+                    "_id": ObjectId(experience_id),
+                    "is_active": True
+                }
+            }
+        },
+        {
+            "$set": {
+                "experience.$.updated_at": datetime.utcnow(),
+                "experience.$.is_active": False
+            }
+        }
+    )
     
-    if result.deleted_count == 0:
+    if result.modified_count == 0:
         raise HTTPException(status_code=404, detail="Experience record not found")
 
+    return result
 
 # ────────────────────────────────────────────────
 #               Family Management
@@ -808,17 +902,16 @@ async def get_family_details(current_user: dict) -> dict:
     }
 
 
-async def add_family_member(current_user: dict, payload: dict) -> dict:
+async def add_family_member(current_user: dict, payload: dict, db: AsyncIOMotorClient) -> dict:
     """
     Add family member
     """
-    employees_collection = get_employees_collection()
-    family_collection = get_family_collection()
+    employees_collection = db['employees']
+    family_collection = db['family']
     
     # Find employee
     employee = await employees_collection.find_one({
         "$or": [
-            {"user_id": current_user.get("id")},
             {"official_email": current_user.get("email")}
         ]
     })
@@ -828,6 +921,7 @@ async def add_family_member(current_user: dict, payload: dict) -> dict:
     
     # Create family member record
     member = {
+        "_id": ObjectId(),
         "employee_id": str(employee["_id"]),
         "name": payload.get("name"),
         "relationship": payload.get("relationship"),
@@ -843,27 +937,34 @@ async def add_family_member(current_user: dict, payload: dict) -> dict:
         "documents": [],
         "verified_at": None,
         "created_at": datetime.utcnow(),
-        "updated_at": datetime.utcnow()
+        "updated_at": datetime.utcnow(),
+        "is_active": True
     }
     
-    result = await family_collection.insert_one(member)
-    member["_id"] = result.inserted_id
+    res = await employees_collection.update_one(
+        {"_id": employee["_id"]},
+        {
+            "$push": {
+                "family_members": member
+            }
+        }
+    )
     
     return prepare_response(member)
 
 
-async def update_family_member(current_user: dict, member_id: str, payload: dict) -> dict:
+async def update_family_member(current_user: dict, member_id: str, payload: dict, db: AsyncIOMotorClient) -> dict:
     """
     Update family member
     """
-    employees_collection = get_employees_collection()
-    family_collection = get_family_collection()
+    employees_collection = db['employees']
+    family_collection = db['family']
     
     # Find employee
     employee = await employees_collection.find_one({
-        "$or": [
-            {"user_id": current_user.get("id")},
-            {"official_email": current_user.get("email")}
+        "$and": [
+            {"official_email": current_user.get("email")},
+            {"is_active": True}
         ]
     })
     
@@ -873,49 +974,51 @@ async def update_family_member(current_user: dict, member_id: str, payload: dict
     if not is_valid_objectid(member_id):
         raise HTTPException(status_code=400, detail="Invalid member ID")
     
-    # Update
-    update_data = {
-        "name": payload.get("name"),
-        "relationship": payload.get("relationship"),
-        "date_of_birth": payload.get("date_of_birth"),
-        "gender": payload.get("gender"),
-        "blood_group": payload.get("blood_group"),
-        "occupation": payload.get("occupation"),
-        "contact_number": payload.get("contact_number"),
-        "is_dependent": payload.get("is_dependent", False),
-        "is_emergency_contact": payload.get("is_emergency_contact", False),
-        "is_nomination_eligible": payload.get("is_nomination_eligible", False),
-        "nomination_percentage": payload.get("nomination_percentage", 0),
-        "updated_at": datetime.utcnow()
-    }
-    
-    result = await family_collection.update_one(
+    result = await employees_collection.update_one(
         {
-            "_id": ObjectId(member_id),
-            "employee_id": str(employee["_id"])
+            "official_email": current_user.get("email"),
+            "family_members._id": ObjectId(member_id),
+            "family_members.is_active": True
         },
-        {"$set": update_data}
+        {
+            "$set": {
+                "family_members.$.name": payload.get("name"),
+                "family_members.$.relationship": payload.get("relationship"),
+                "family_members.$.date_of_birth": payload.get("date_of_birth"),
+                "family_members.$.gender": payload.get("gender"),
+                "family_members.$.blood_group": payload.get("blood_group"),
+                "family_members.$.occupation": payload.get("occupation"),
+                "family_members.$.contact_number": payload.get("contact_number"),
+                "family_members.$.is_dependent": payload.get("is_dependent", False),
+                "family_members.$.is_emergency_contact": payload.get("is_emergency_contact", False),
+                "family_members.$.is_nomination_eligible": payload.get("is_nomination_eligible", False),
+                "family_members.$.nomination_percentage": payload.get("nomination_percentage", 0),
+                "family_members.$.updated_at": datetime.utcnow()
+            }
+        }
+    )
+
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Experience record not found")
+
+    updated_family_member = await employees_collection.find_one(
+        {"official_email": current_user.get("email")}
     )
     
-    if result.matched_count == 0:
-        raise HTTPException(status_code=404, detail="Family member not found")
-    
-    updated = await family_collection.find_one({"_id": ObjectId(member_id)})
-    return prepare_response(updated)
+    return serialize_mongo(updated_family_member)
 
-
-async def delete_family_member(current_user: dict, member_id: str):
+async def delete_family_member(current_user: dict, member_id: str, db: AsyncIOMotorClient):
     """
     Delete family member
     """
-    employees_collection = get_employees_collection()
-    family_collection = get_family_collection()
+    employees_collection = db['employees']
+    family_collection = db['family']
     
     # Find employee
     employee = await employees_collection.find_one({
-        "$or": [
-            {"user_id": current_user.get("id")},
-            {"official_email": current_user.get("email")}
+        "$and": [
+            {"official_email": current_user.get("email")},
+            {"is_active": True}
         ]
     })
     
@@ -925,12 +1028,24 @@ async def delete_family_member(current_user: dict, member_id: str):
     if not is_valid_objectid(member_id):
         raise HTTPException(status_code=400, detail="Invalid member ID")
     
-    result = await family_collection.delete_one({
-        "_id": ObjectId(member_id),
-        "employee_id": str(employee["_id"])
-    })
+    result = await employees_collection.update_one(
+        {
+            "family_members": {
+                "$elemMatch": {
+                    "_id": ObjectId(member_id),
+                    "is_active": True
+                }
+            }
+        },
+        {
+            "$set": {
+                "family_members.$.updated_at": datetime.utcnow(),
+                "family_members.$.is_active": False
+            }
+        }
+    )
     
-    if result.deleted_count == 0:
+    if result.modified_count == 0:
         raise HTTPException(status_code=404, detail="Family member not found")
 
 

@@ -1,0 +1,27 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "FastAPI",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "uvicorn",
+            "args": [
+                "hrmsapi:app",
+                "--reload",
+                "--host",
+                "192.168.1.109",
+                "--port",
+                "7000"
+            ],
+            "jinja": true,
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal",
+            "env": {
+                "PYTHONPATH": "${workspaceFolder}"
+            },
+            "logToFile": true,
+        }
+    ]
+}
+// uvicorn hrmsapi:app --reload --host localhost --port 7000

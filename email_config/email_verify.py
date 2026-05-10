@@ -1,5 +1,7 @@
 from itsdangerous import URLSafeTimedSerializer
-from .settings import settings
+from envconfig.settings import get_settings
+
+settings = get_settings()
 
 serializer = URLSafeTimedSerializer(settings.FERNET_KEY)
 
@@ -13,3 +15,4 @@ def verify_from_address_token(token: str, max_age: int = 3600) -> dict | None:
         return data  
     except:
         return None
+    

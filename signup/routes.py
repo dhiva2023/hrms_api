@@ -1,20 +1,19 @@
 #C:\Users\PC User\Downloads\HRMS-Backend-final\HRMS-API-main\signup\routes.py
-import os
 import random
 import re
 import urllib.parse
-import secrets
+from pymongo import ReturnDocument
 import string
 from datetime import datetime, timedelta
 from typing import Optional
 from fastapi import APIRouter, HTTPException, Form, Query, Request, BackgroundTasks
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import RedirectResponse
 import httpx
 from bson import ObjectId
 import jwt
 from pydantic import EmailStr
 from otp.utils import generate_otp, otp_collection
-from .models import SignupModel, TrialSignup, TrialResponse, VerificationResponse
+from .models import SignupModel, TrialResponse, VerificationResponse
 from signup.utils import (
     BACKEND_BASE,
     FRONTEND_BASE,
@@ -22,31 +21,42 @@ from signup.utils import (
     trial_collection,
     extract_domain,
     send_verification_email,
-    generate_country_codes,
     create_access_token,
     get_frontend_base_url,
-    get_backend_base_url,
     generate_verification_token,
     cleanup_expired_verifications,
     COUNTRY_CODES
 )
 from .cleanup import (
     cleanup_unverified_signups,
-    start_cleanup_scheduler,
-    stop_cleanup_scheduler,
     get_cleanup_stats,
     create_test_signup,
     run_test_cleanup_cycle,
     EXPIRY_MINUTES,
     SCHEDULE_MINUTES
 )
+from signup.utils import trial_collection, test_users_collection
+from invite_employee import models
+from envconfig.settings import get_settings
+from motor.motor_asyncio import AsyncIOMotorClient
+from fastapi import APIRouter, Depends
+from globalmodels import APIResponse, UserModel
 
+settings = get_settings()
 router = APIRouter()
+
+MONGO_URI = settings.MONGO_URI
+router = APIRouter()
+_mongo_client = AsyncIOMotorClient(MONGO_URI)
+client = AsyncIOMotorClient(MONGO_URI)
 
 FREE_EMAIL_DOMAINS = {"gmail.com", "yahoo.com", "hotmail.com", "outlook.com", "protonmail.com"}
 OTP_EXPIRY_MINUTES = 10
 VERIFICATION_TOKEN_EXPIRY_MINUTES = 120  # 2 hours
 
+async def get_tenant_db(request: Request):
+    db = _mongo_client[request.state.tenant]
+    return db
 
 def generate_otp() -> str:
     return "".join(random.choices(string.digits, k=4))
@@ -54,7 +64,7 @@ def generate_otp() -> str:
 
 async def _send_sms(phone: str, otp: str) -> bool:
     url = (
-        f"https://mailcon.in/vb/apikey.php"
+        f"https://sms.mailcon.in/vb/apikey.php"
         f"?apikey=w31prN4CCtJg7XvK"
         f"&senderid=BMUMMY"
         f"&templateid=1707171032032584299"
@@ -71,6 +81,13 @@ async def _send_sms(phone: str, otp: str) -> bool:
             print("SMS Error:", e)
             return False
 
+def make_tenant_db_name(domain: str) -> str:
+    domain = domain.lower().strip()
+    domain = re.sub(r"[^a-z0-9]", "_", domain)
+    domain = re.sub(r"_+", "_", domain)
+    domain = domain.strip("_")
+   
+    return f"tenant__{domain}"
 
 def send_verification_email(email: str, name: str, code: str):
     subject = "Your VMASOFT HRMS Verification Code"
@@ -138,6 +155,17 @@ def get_backend_base_url() -> str:
     return base
 
 
+async def generate_employee_id(db):
+    counter = await db["counters"].find_one_and_update(
+        {"_id": "employee_id"},
+        {"$inc": {"seq": 1}},
+        upsert=True,
+        return_document=ReturnDocument.AFTER
+    )
+
+    seq = counter["seq"]
+    return f"IND-{seq:03d}"
+
 @router.post("/signup", response_model=TrialResponse)
 async def create_trial_signup(
     firstName: str = Form(...),
@@ -164,13 +192,23 @@ async def create_trial_signup(
             raise HTTPException(status_code=400, detail="Free email domains are not allowed. Please use a corporate email.")
 
         coll = trial_collection()
+        tenant_db = _mongo_client[make_tenant_db_name(base_domain)]
+        employeeColl = tenant_db['employees']
 
         existing_user = await coll.find_one({"email": email})
+        existing_emp = await employeeColl.find_one({"official_email": email})
+
         if existing_user:
             if existing_user.get("email_verified", False):
                 raise HTTPException(status_code=400, detail="This email is already registered and verified. Please sign in.")
             else:
                 raise HTTPException(status_code=400, detail="A verification email was already sent to this address. Please check your inbox/spam.")
+            
+        if existing_emp:
+            if existing_emp.get("email_verified", False):
+                raise HTTPException(status_code=400, detail="This email is already registered and verified in the tenant database. Please sign in.")
+            else:
+                raise HTTPException(status_code=400, detail="A verification email was already sent to this address in the tenant database. Please check your inbox/spam.")
 
         existing_by_domain = await coll.find_one({"domain": base_domain})
         if existing_by_domain:
@@ -181,6 +219,9 @@ async def create_trial_signup(
         trial_end = trial_start + timedelta(days=15)
         verification_token = generate_verification_token()
         token_expires = datetime.utcnow() + timedelta(minutes=VERIFICATION_TOKEN_EXPIRY_MINUTES)
+
+        user_model = UserModel()
+        employee_id = await generate_employee_id(tenant_db)
 
         signup_data = {
             "firstName": firstName,
@@ -205,8 +246,27 @@ async def create_trial_signup(
             "updated_at": datetime.utcnow()
         }
 
+        admin_data = {
+            "employee_id": employee_id,
+            "first_name": firstName,
+            "last_name": lastName,
+            "domain_id": domain_id,
+            "official_email": email,
+            "email_verified": False,
+            "role": designation.lower()
+        }
+        admin = UserModel(**admin_data)
+        admin_dict = admin.model_dump()
+
+        # adminUser = user_model.model_copy(update=admin_dict)
+        # adminUser_dict = adminUser.model_dump()
+        # print("user: ", adminUser_dict)
+
         result = await coll.insert_one(signup_data)
         print(f"✅ Signup data stored with ID: {result.inserted_id}")
+
+        tenant_result = await employeeColl.insert_one(admin_dict)
+        print(f"✅ Signup admin data stored with ID: {tenant_result.inserted_id}")
 
         stored_data = await coll.find_one({"_id": result.inserted_id})
         if stored_data:
@@ -225,8 +285,6 @@ async def create_trial_signup(
             verification_token=verification_token
         )
 
-    except HTTPException:
-        raise
     except Exception as e:
         print(f"❌ Error during signup: {str(e)}")
         import traceback
@@ -246,6 +304,15 @@ async def verify_email_get(
         safe_email = urllib.parse.quote(email)
         coll = trial_collection()
         user = await coll.find_one({"email": email})
+
+        tenant_db_name = make_tenant_db_name(extract_domain(email))
+        tenant_db = _mongo_client[tenant_db_name]
+        employee_coll = tenant_db["employees"]
+
+        await employee_coll.update_one(
+            {"official_email": email},
+            {"$set": {"email_verified": True}}
+        )
 
         if not user:
             return RedirectResponse(url=f"{frontend_url}/verify-code?email={safe_email}&error=not_found")
@@ -285,10 +352,20 @@ async def verify_email_get(
 # ✅ FIXED: verify-email-code - single clean function, NO duplicate
 @router.post("/verify-email-code", response_model=VerificationResponse)
 async def verify_email_with_code(
+    request: Request,
     email: EmailStr = Form(...),
     verification_code: str = Form(...)
 ):
     try:
+        tenant_db_name = make_tenant_db_name(extract_domain(email))
+        tenant_db = _mongo_client[tenant_db_name]
+        employee_coll = tenant_db["employees"]
+
+        await employee_coll.update_one(
+            {"official_email": email},
+            {"$set": {"email_verified": True}}
+        )
+
         print(f"🔐 Verifying email: {email} with code: ***{verification_code[-2:]}")
 
         if not re.match(r"^\d{6}$", verification_code):
@@ -320,7 +397,7 @@ async def verify_email_with_code(
                 status_code=400,
                 detail=f"Verification not allowed. Current status: {user.get('status')}. Please contact support."
             )
-
+        
         if user.get("verification_token") != verification_code:
             raise HTTPException(status_code=400, detail="Invalid verification code. Please check and try again.")
 
@@ -328,7 +405,6 @@ async def verify_email_with_code(
         if token_expires and datetime.utcnow() > token_expires:
             raise HTTPException(status_code=410, detail="This verification code has expired. Please request a new code.")
 
-        # ✅ Email verify மட்டும் - tenant DB இல்லை (frontend /tenant/init call பண்ணும்)
         update_result = await coll.update_one(
             {"_id": user["_id"]},
             {"$set": {
@@ -346,11 +422,13 @@ async def verify_email_with_code(
 
         access_token = create_access_token({
             "user_id": str(user["_id"]),
-            "email": email,
-            "domain_id": user.get("domain_id")
+            "sub": email,
+            "domain_id": user.get("domain_id"),
+            "tenant": make_tenant_db_name(extract_domain(email))
         })
 
         print(f"🎉 EMAIL VERIFIED for: {email}")
+        request.state.tenant = make_tenant_db_name(extract_domain(email))
 
         return VerificationResponse(
             status="success",
@@ -414,7 +492,6 @@ async def verify_email_post(
         if datetime.utcnow() > user["verification_token_expires"]:
             raise HTTPException(status_code=410, detail="Verification token expired")
 
-        # ✅ Email verify மட்டும் - tenant DB இல்லை
         update_result = await coll.update_one(
             {"_id": user["_id"]},
             {"$set": {
@@ -505,7 +582,7 @@ async def auto_verify_email(
         if not token_expires or datetime.utcnow() > token_expires:
             return RedirectResponse(url=f"{frontend_url}/verify-code?email={urllib.parse.quote_plus(email)}&error=expired")
 
-        # ✅ Email verify மட்டும் - tenant DB இல்லை
+     
         update_result = await coll.update_one(
             {"_id": user["_id"]},
             {"$set": {
@@ -609,10 +686,22 @@ async def check_verification_status(email: str = Form(...)):
     except Exception as e:
         print(f"❌ Error checking verification status: {str(e)}")
         raise HTTPException(status_code=500, detail="Failed to check verification status")
+    
+def make_tenant_db_name(domain: str) -> str:
+    domain = domain.lower().strip()
+    domain = re.sub(r"[^a-z0-9]", "_", domain)
+    domain = re.sub(r"_+", "_", domain)
+    domain = domain.strip("_")
+   
+    return f"tenant__{domain}"
 
+def extract_domain(email: str) -> Optional[str]:
+    if "@" not in email:
+        return None
+    return email.split("@", 1)[1].lower().strip()
 
 @router.get("/check-verification-needed")
-async def check_verification_needed(email: str = Query(...)):
+async def check_verification_needed(request: Request, email: str = Query(...)):
     coll = trial_collection()
     user = await coll.find_one({"email": email})
     if not user:
@@ -794,18 +883,35 @@ async def debug_signups():
 @router.post("/check-email")
 async def check_email_status(email: str = Form(...)):
     try:
-        from signup.utils import trial_collection
         email = email.lower().strip()
-        trial_coll = trial_collection()
-        user = await trial_coll.find_one({"email": email})
+        try:
+            domain = email.split("@")[1]
+            signup_coll = trial_collection()
+            verify_domain = await signup_coll.find_one({"domain": domain})
+            if not verify_domain:
+                return APIResponse(
+                    success=False,
+                    message="This email is not registered. Please sign up first."
+                )
+        except IndexError:
+            raise ValueError("Invalid email format")
+        
+        db = _mongo_client[make_tenant_db_name(domain)]
+        employeeColl = db["employees"]
+        
+        trial_coll = test_users_collection()
+        user = await employeeColl.find_one({"official_email": email})
         if not user:
             return {"status": "unregistered", "message": "This email is not registered. Please sign up first."}
         if not user.get("email_verified", False):
             return {"status": "not_verified", "message": "Please verify your email first. Check your inbox for the verification code."}
-        return {"status": "verified", "message": "Email verified"}
+        
+        return APIResponse(
+            success=True,
+            message="Email is verified. You can proceed to login."
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
-
 
 @router.get("/check-trial-domain")
 async def check_trial_domain(email: EmailStr = Query(...)):
@@ -860,7 +966,6 @@ async def get_cleanup_config():
         "production_note": "Change EXPIRY_MINUTES to 1440 (24 hours) and SCHEDULE_MINUTES to 60 for production"
     }
 
-
 @router.get("/health")
 async def health_check():
     try:
@@ -894,9 +999,26 @@ async def get_verified_phone(email: str = Query(...)):
 async def get_trial(email: Optional[str] = Query(None), domain_id: Optional[str] = Query(None)):
     if not email and not domain_id:
         raise HTTPException(status_code=400, detail="Provide either email or domain_id")
+    
+    email = email.lower().strip()
+    try:
+        domain = email.split("@")[1]
+    except IndexError:
+        raise ValueError("Invalid email format")
+    
+    db = _mongo_client[make_tenant_db_name(domain)]
+
+    employee_coll = db["employees"]
     coll = trial_collection()
-    query = {"email": email} if email else {"domain_id": domain_id}
-    trial = await coll.find_one(query)
+
+    emp_record = await employee_coll.find_one({"official_email": email})
+    if not emp_record:
+        raise HTTPException(status_code=404, detail="Employee record not found for this email")
+    
+    domain_id = emp_record.get("domain_id")
+
+    # query = {"email": email} if email else {"domain_id": domain_id}
+    trial = await coll.find_one({"domain_id": domain_id})
     if not trial:
         raise HTTPException(status_code=404, detail="Trial not found")
     return {

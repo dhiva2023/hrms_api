@@ -17,18 +17,20 @@ from pymongo.collection import Collection
 from signup.utils import trial_collection
 from .models import OrganizationResponse, OrganizationBase
 from .utils import get_organization_collection
+from envconfig.settings import get_settings
 
+settings = get_settings()
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
 # ============================
 # S3 Configuration (Contabo) - UPDATED TO MATCH WORKING WEBLOGO
 # ============================
-S3_ACCESS_KEY = os.getenv("S3_ACCESS_KEY", "c1735a833c0b52f1e98ae80eb24c2a46")
-S3_SECRET_KEY = os.getenv("S3_SECRET_KEY", "cd1f9de28cdb2fe3bac50f2aa2797f1c")
-S3_BUCKET_NAME = os.getenv("S3_BUCKET_NAME", "yenerp1")
-S3_ENDPOINT_URL = os.getenv("S3_ENDPOINT_URL", "https://sin1.contabostorage.com")
-S3_TENANT_ID = os.getenv("S3_TENANT_ID", "c165fc5d31cc478399748a550bc96fd3")
+S3_ACCESS_KEY = settings.S3_ACCESS_KEY
+S3_SECRET_KEY = settings.S3_SECRET_KEY
+S3_BUCKET_NAME = settings.S3_BUCKET_NAME
+S3_ENDPOINT_URL = settings.S3_ENDPOINT_URL
+S3_TENANT_ID = settings.S3_TENANT_ID
 S3_UPLOAD_DIR = "hrms/logos"
 
 # Initialize S3 - USING WORKING CONFIGURATION FROM WEBLOGO
